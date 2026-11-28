@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.10.2 — 2026-11-29
 
+Two faults found on a smart card with 0.10.1. No setting changes.
+
+### Fixed
 - **A card works again after `pcscd` was restarted under the service** (an upgrade of `pcscd` does that). Every call to the card failed until hsmgate itself was restarted, while `/status` could still say `ready`: OpenSC answers `CKR_GENERAL_ERROR` in the running process, which was not taken for a lost session. Now the service starts the PKCS#11 module again and logs in with the PIN it had. Found and checked on a SmartCard-HSM on 2026-11-28 ([smartcard-hsm.md](docs/tokens/smartcard-hsm.md), "A card that goes away").
 - **`hsmgate unlock` ends with the status 0 when the token was unlocked.** It printed `hsmgate: <nil>` and ended with 1, so a script took every unlock for a failed one.
 

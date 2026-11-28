@@ -4,6 +4,12 @@ The latest release is supported, and the previous minor release for 30 days ([SE
 
 General steps: read the notes; run `hsmgate check -config …` with the new binary (it needs no PIN); replace the binary or the image (pin the digest); restart; `hsmgate unlock`; look at the audit log. A configuration that the new version refuses is refused at the start, not at the first request. SIGHUP reloads the configuration without a restart for what a reload may change (not the listener, the admin socket, the audit file, the limits, the enabled faces).
 
+## 0.10.1 to 0.10.2
+
+- Nothing to set.
+- `hsmgate unlock` now ends with the status 0 when it unlocked the token (it was 1). A script that expected 1, or ignored the status, should be looked at.
+- A restart of `pcscd` no longer needs a restart of hsmgate. A token that was `locked` while `pcscd` was restarted needs `hsmgate unlock` twice ([troubleshooting.md](troubleshooting.md)).
+
 ## 0.10.0 to 0.10.1
 
 - **The audit file under systemd was created with mode 0600**, not the documented 0640 (the unit has `UMask=0077`). New files now get 0640, readable by the group `hsmgate`. A file that exists keeps its mode, also after it is rotated: `sudo chmod 0640 /var/log/hsmgate/audit.log*` if a shipper must read it. If nothing but the service should read the log, take the other members out of that group.
