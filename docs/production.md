@@ -54,7 +54,8 @@ A checklist, in the order that costs least to fix. Each line says what to do and
 ## 8. Drills (yours, once, before real data)
 
 - [ ] Restart the service and unlock it, from a clean state, by the procedure you wrote.
-- [ ] Take the card out (or stop `pcscd`): clients see 503 `unavailable`, retryable; put it back and they recover with no restart.
+- [ ] Take the card out (or stop `pcscd`): clients see 503 `unavailable`, retryable; put it back and they recover with no restart. With 0.10.1 and earlier a restart of `pcscd` needs a restart of hsmgate too ([tokens/smartcard-hsm.md](tokens/smartcard-hsm.md), "A card that goes away").
+- [ ] Start the service with the reader unplugged, then plug it in: the card stays `locked` until `hsmgate unlock` or a restart (the `pin_file` is read at start only).
 - [ ] Restore the key onto the second card and open something sealed by the first.
 - [ ] Rotate a key (add a version), `rewrap` something, and read the audit lines for it ([operations.md](operations.md), "Rotating a key").
 - [ ] Refuse a client (remove it, reload) and see its calls become `forbidden` in the audit.

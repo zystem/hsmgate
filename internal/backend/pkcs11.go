@@ -28,6 +28,8 @@ type module interface {
 	DestroyObject(sh pkcs11.SessionHandle, o pkcs11.ObjectHandle) error
 	SignInit(sh pkcs11.SessionHandle, m []*pkcs11.Mechanism, o pkcs11.ObjectHandle) error
 	Sign(sh pkcs11.SessionHandle, message []byte) ([]byte, error)
+	Initialize(opts ...pkcs11.InitializeOption) error
+	Finalize() error
 }
 
 // PKCS11Config describes a PKCS#11 token; Keys maps a label (as the configuration names it) to the CKA_ID of the key pair, in hex.
@@ -69,6 +71,10 @@ type core struct {
 	absent   bool
 	closed   bool   // Close was called: the token is retired and opens no session again
 	epoch    uint64 // counts sessions: public keys read in an earlier one are read again (the card may have been replaced)
+
+	lib    *library // shared with the other tokens of the same module
+	gen    uint64   // the start of the module that the session belongs to
+	broken bool     // the module answered that it no longer works: it is started again when this operation is over
 }
 
 // OpenPKCS11 loads the module. The token is looked for at the first call, so the service can start with the card out.
@@ -82,11 +88,13 @@ func OpenPKCS11(cfg PKCS11Config) (*PKCS11, error) {
 			return nil, fmt.Errorf("C_Initialize: %w", err)
 		}
 	}
-	return newPKCS11(cfg, ctx), nil
+	p := newPKCS11(cfg, ctx)
+	p.lib = libraryOf(cfg.Module)
+	return p, nil
 }
 
 func newPKCS11(cfg PKCS11Config, m module) *PKCS11 {
-	return &PKCS11{core: &core{cfg: cfg, m: m}, keys: cfg.Keys, points: map[string][]byte{}}
+	return &PKCS11{core: &core{cfg: cfg, m: m, lib: &library{pause: restartPause}}, keys: cfg.Keys, points: map[string][]byte{}}
 }
 
 // View makes a view of the same token with another label -> CKA_ID map; nothing changes for the views that exist.
@@ -115,6 +123,7 @@ func (p *core) State() string {
 func (p *core) Unlock(pin []byte) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.enter()()
 	p.refused = false
 	if err := p.ensureSession(); err != nil {
 		return err
@@ -141,6 +150,7 @@ func (p *core) login(pin []byte) error {
 		p.pin = nil
 		return fmt.Errorf("%w: %v", ErrPINRefused, err)
 	}
+	p.note(err)
 	p.dropSession()
 	return unavailable(err)
 }
@@ -149,6 +159,7 @@ func (p *core) login(pin []byte) error {
 func (p *core) Close() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.enter()()
 	p.closed = true
 	if p.open {
 		p.m.Logout(p.sh)
@@ -166,6 +177,33 @@ func isErr(err error, want pkcs11.Error) bool {
 }
 
 func unavailable(err error) error { return fmt.Errorf("%w: %v", ErrUnavailable, err) }
+
+// enter is called with mu held, before an operation that calls the module; the function it returns is called when the operation is over. A session of an earlier start of
+// the module is forgotten without being closed: its number may belong to another session now.
+func (p *core) enter() (leave func()) {
+	p.lib.mu.RLock()
+	if p.gen != p.lib.gen {
+		if p.open {
+			p.open, p.loggedIn = false, false
+			p.epoch++
+		}
+		p.gen = p.lib.gen
+	}
+	return func() {
+		p.lib.mu.RUnlock()
+		if p.broken {
+			p.broken = false
+			p.lib.restart(p.m, p.gen)
+		}
+	}
+}
+
+// note remembers that the module no longer works.
+func (p *core) note(err error) {
+	if broken(err) {
+		p.broken = true
+	}
+}
 
 func (p *core) dropSession() {
 	if p.open {
@@ -185,12 +223,14 @@ func (p *core) ensureSession() error {
 	}
 	slots, err := p.m.GetSlotList(true)
 	if err != nil {
+		p.note(err)
 		return unavailable(err)
 	}
 	found := false
 	for _, s := range slots {
 		info, err := p.m.GetTokenInfo(s)
 		if err != nil {
+			p.note(err)
 			continue
 		}
 		label, serial := strings.TrimSpace(info.Label), strings.TrimSpace(info.SerialNumber)
@@ -206,6 +246,7 @@ func (p *core) ensureSession() error {
 	}
 	sh, err := p.m.OpenSession(p.slot, pkcs11.CKF_SERIAL_SESSION)
 	if err != nil {
+		p.note(err)
 		return unavailable(err)
 	}
 	p.sh, p.open, p.absent, p.loggedIn = sh, true, false, false
@@ -242,8 +283,10 @@ func (p *PKCS11) find(label string, class uint) (pkcs11.ObjectHandle, error) {
 
 // sessionErr: errors that mean the session, the login or the token is gone are "unavailable"; the session is dropped so that the next call opens it again.
 func (p *core) sessionErr(err error) error {
+	p.note(err)
 	for _, c := range []pkcs11.Error{pkcs11.CKR_SESSION_CLOSED, pkcs11.CKR_SESSION_HANDLE_INVALID, pkcs11.CKR_USER_NOT_LOGGED_IN, pkcs11.CKR_DEVICE_REMOVED,
-		pkcs11.CKR_TOKEN_NOT_PRESENT, pkcs11.CKR_DEVICE_ERROR, pkcs11.CKR_TOKEN_NOT_RECOGNIZED, pkcs11.CKR_DEVICE_MEMORY} {
+		pkcs11.CKR_TOKEN_NOT_PRESENT, pkcs11.CKR_DEVICE_ERROR, pkcs11.CKR_TOKEN_NOT_RECOGNIZED, pkcs11.CKR_DEVICE_MEMORY,
+		pkcs11.CKR_GENERAL_ERROR, pkcs11.CKR_CRYPTOKI_NOT_INITIALIZED} {
 		if isErr(err, c) {
 			if isErr(err, pkcs11.CKR_DEVICE_REMOVED) || isErr(err, pkcs11.CKR_TOKEN_NOT_PRESENT) {
 				p.absent = true
@@ -259,6 +302,7 @@ func (p *core) sessionErr(err error) error {
 func (p *PKCS11) Point(label string) ([]byte, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.enter()()
 	p.pmu.Lock()
 	defer p.pmu.Unlock()
 	if p.epoch != p.core.epoch {
@@ -300,6 +344,7 @@ func (p *PKCS11) Sign(label string, digest []byte) ([]byte, error) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.enter()()
 	if p.refused {
 		return nil, fmt.Errorf("%w: %v (not tried again; an operator must unlock)", ErrLocked, ErrPINRefused)
 	}
@@ -330,6 +375,7 @@ func (p *PKCS11) Sign(label string, digest []byte) ([]byte, error) {
 func (p *PKCS11) Derive(label string, peer []byte) ([]byte, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.enter()()
 	if p.refused {
 		return nil, fmt.Errorf("%w: %v (not tried again; an operator must unlock)", ErrLocked, ErrPINRefused)
 	}

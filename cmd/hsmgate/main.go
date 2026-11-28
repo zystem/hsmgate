@@ -111,7 +111,10 @@ func main() {
 		die(err)
 	}
 	if os.Args[1] == "unlock" {
-		die(unlock(cfg, tokenName, pinStdin))
+		if err := unlock(cfg, tokenName, pinStdin); err != nil {
+			die(err)
+		}
+		return
 	}
 	s, err := server.New(cfg, nil)
 	if err != nil {

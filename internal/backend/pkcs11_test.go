@@ -26,6 +26,10 @@ type fakeModule struct {
 	loggedIn     bool
 	foundClass   uint
 	peer, secret []byte // the test sets peer to what it passes to Derive
+	broken       bool   // CKR_GENERAL_ERROR from login and derive until the module is initialised again
+	finalized    int
+	initialized  int
+	closes       int
 }
 
 func newFake() *fakeModule {
@@ -47,8 +51,17 @@ func (f *fakeModule) OpenSession(uint, uint) (pkcs11.SessionHandle, error) {
 	f.loggedIn = false
 	return 1, nil
 }
-func (f *fakeModule) CloseSession(pkcs11.SessionHandle) error { return nil }
+func (f *fakeModule) CloseSession(pkcs11.SessionHandle) error { f.closes++; return nil }
+func (f *fakeModule) Finalize() error                         { f.finalized++; f.loggedIn = false; return nil }
+func (f *fakeModule) Initialize(...pkcs11.InitializeOption) error {
+	f.initialized++
+	f.broken = false
+	return nil
+}
 func (f *fakeModule) Login(_ pkcs11.SessionHandle, _ uint, pin string) error {
+	if f.broken {
+		return pkcs11.Error(pkcs11.CKR_GENERAL_ERROR)
+	}
 	f.logins++
 	if pin != f.pin {
 		return pkcs11.Error(pkcs11.CKR_PIN_INCORRECT)
@@ -90,6 +103,9 @@ func (f *fakeModule) GetAttributeValue(_ pkcs11.SessionHandle, o pkcs11.ObjectHa
 	return nil, errors.New("unexpected attribute")
 }
 func (f *fakeModule) DeriveKey(_ pkcs11.SessionHandle, m []*pkcs11.Mechanism, _ pkcs11.ObjectHandle, _ []*pkcs11.Attribute) (pkcs11.ObjectHandle, error) {
+	if f.broken {
+		return 0, pkcs11.Error(pkcs11.CKR_GENERAL_ERROR)
+	}
 	if f.deriveErr != nil {
 		e := f.deriveErr
 		f.deriveErr = nil

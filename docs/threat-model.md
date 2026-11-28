@@ -24,6 +24,24 @@ Rule one: **a compromised client can do exactly what its policy allows and no mo
 | KMS-JSON face: MAC key | the MAC key is derived on the token and used by the service, so it is in memory while it works (and for `mac_cache_seconds`) | derived from the token's key with a point of unknown logarithm; not stored; the token key is dedicated to it; the cache is off by default | host memory reveals the MAC key (not the token key) for the time it is there |
 | KMS-JSON face: the service seals | sees the plaintext while it seals or opens (as the Transit face) | not logged; the audit holds the key, client and context only; plaintext wiped after use | memory of the host while the request runs |
 
+## Timing of a MAC check that names no version
+
+A MAC carries no key version. When a `VerifyMac` call names none (the KMS-JSON, gRPC and REST faces), the service tries the latest version and then the earlier ones, and stops at the first that matches. Each comparison is `hmac.Equal`, but the number of versions tried is visible in the time: a valid MAC takes longer the older its version is, and a refused one tries them all. Each version tried is one key derivation on the token when `mac_cache_seconds` is 0 (the default), so on a card the difference is tens of milliseconds a version, and a refused call costs as many card operations as the key has versions. This tells how old the version of a valid MAC is; it tells nothing about the key or about the right MAC. If that must not be seen, name the version in the call (`name@N` on the KMS-JSON face, the version in the resource name or path on the others). Changing it would cost every successful check the derivations of all versions.
+
+Measured on 2026-11-28 with `go test -run '^$' -bench MacVerifyByVersion -benchtime 3000x -count=3 ./internal/kmsops`: one MAC key of five versions (v5 the latest), a 256-byte message, a software token, an i9-13900HX, the call inside the process (no network, no TLS, no card). The p50 of three runs:
+
+| The call | Matches | `mac_cache_seconds: 0` | cache on, key already derived |
+|---|---|---|---|
+| names no version | v5 | 48–51 µs | 1.2–1.5 µs |
+| names no version | v4 | 93–96 µs | 2.4–2.7 µs |
+| names no version | v3 | 145–148 µs | 3.6–3.9 µs |
+| names no version | v2 | 186–203 µs | 4.7–4.9 µs |
+| names no version | v1 | 232–246 µs | 5.3–6.3 µs |
+| names no version | none (refused) | 244–251 µs | 5.8–6.1 µs |
+| names the version | v5, v1 or none | 48–57 µs | 1.1–1.5 µs |
+
+So without the cache each older version adds about 48 µs, one derivation, and the position of the match can be read from the time; the oldest version and a refusal look alike. With the cache the steps are about 1 µs. A call that names the version takes the same time whatever it matches. Not measured: through the network (where one call's step is smaller than the noise, which many calls can average out), and on a card, where by the 37 ms of one derivation ([tokens/smartcard-hsm.md](tokens/smartcard-hsm.md)) the five versions would be about 37 to 185 ms: computed, not run.
+
 ## Secrets in the memory of the process: what is wiped and what is not
 
 Written after the review of 2026-11-21 (finding 3); the code is the reference, the test of each line is named. A process that holds a secret for a moment cannot promise that no copy of it is left anywhere; this says which copies the service controls.
