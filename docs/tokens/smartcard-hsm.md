@@ -14,7 +14,28 @@ What was tried, on one card (SmartCard-HSM 4K, firmware 4.1, a PC/SC USB reader,
 | Two keys on a card | yes (the card here also holds an RSA-4096 key for another use); each is a `keys:` label with its own `CKA_ID` |
 | Two cards | a token is found by `token_label` or `token_serial`; two readers work as two tokens. Do not open one card from two processes |
 | Backup | the private key leaves the card only wrapped under the DKEK; a second card with the same DKEK takes it. Then it is a **replica** of the key version (`docs/operations.md`). A key can be wrapped only if it was made with wrapping allowed (the card lists the algorithms of a key; `wrap` is one). The **Card** page of `hsmgate-setup` does the wrap and the unwrap ([setup-tool.md](../setup-tool.md)) |
-| Not tried | the PIN refused on the card (costs a try), unplugging the card under load, a second card restored from a DKEK backup (the wrap and the unwrap were tried on the one card, see below), `sc-hsm-embedded` instead of OpenSC |
+| Not tried | pulling the card out of the reader by hand (the reader was unplugged by software, below), a second card restored from a DKEK backup (the wrap and the unwrap were tried on the one card, see below), `sc-hsm-embedded` instead of OpenSC |
+
+## A card that goes away (tried 2026-11-28)
+
+On the same card (firmware 4.1) with hsmgate 0.10.1, Debian 13, OpenSC 0.26.1, pcsc-lite 2.3.3, libccid 1.6.2, a virtual machine with the OmniKey reader passed through by USB. A temporary instance with the card's existing derive key, a `pin_file`, two test clients; decrypts in a loop, a software key beside it. "Unplug" is `authorized=0` of the USB device in the machine: not a hand on the reader. The PIN counter of the card was at 3 tries after all of it (one try was spent on purpose and given back, the last two rows).
+
+| What was done | What happened |
+|---|---|
+| Decrypts, one client | p50 52–53 ms, p99 70–120 ms a call with a new TLS connection each (the software key: p50 11–12 ms) |
+| Reader unplugged for 15 s under load, three times | One 503 `internal error`, then 503 `token unavailable`; **recovered by itself** about 1 s after the reader was back, three times of three. The software key was not affected |
+| Reader taken from the machine on the hypervisor and given back | `pcscd` could not open the reader again (`LIBUSB_ERROR_PIPE`): no program saw the card until the device was enumerated once more in the machine. The same hsmgate process then recovered. A fault below hsmgate, seen once |
+| `pcscd` restarted, or stopped for 15 s, under load | **0.10.1 and earlier do not recover** (fixed after it, below). Every call 503 `internal error` (`result` `unavailable`) while `/status` said `ready` and a new program saw the card: the module answers `CKR_GENERAL_ERROR`, which hsmgate does not take for a lost session. Only a restart of hsmgate helps |
+| Start with the reader unplugged, then plugged in | The software key served; the card went from `absent` to `locked` and **stayed locked**: the `pin_file` is read at start only |
+| A client removed from the configuration and SIGHUP, under load and with its connection open | Its next calls were 403 within 0.2 s, on the open connection too; the other client was not affected |
+| `pin_file` with a wrong PIN of the same length as the right one | **One try spent** (3 to 2), `CKR_PIN_INCORRECT`, the card `locked` and its calls 503 `locked`; 10 s of decrypts, a SIGHUP reload and the reader unplugged and back spent no further try. `hsmgate unlock` with the right PIN opened the card and put the counter back to 3. A wrong PIN of 6 characters (the right one is longer) was refused by the module with `CKR_DATA_LEN_RANGE` before the card: no try spent, and the message says `token unavailable` |
+| `hsmgate unlock` after a restart of `pcscd` under the service | 0.10.1: fails with `CKR_GENERAL_ERROR` every time, only a restart helps |
+
+**Fixed after 0.10.1.** On `CKR_GENERAL_ERROR` or `CKR_CRYPTOKI_NOT_INITIALIZED` the service drops the session, finalises and initialises the module (at most once a second, with no other call inside the module), and the next call opens a session and logs in with the PIN it had. Taking the error for a lost session alone is not enough: after a restart of `pcscd` under load the session opens and every `C_Login` answers `CKR_GENERAL_ERROR`. Run on the same card on 2026-11-28 with the fix: three restarts of `pcscd` under load recovered by themselves, one 503 `unavailable` each and about 1.2 s; `pcscd` stopped for 12 s recovered 2 s after it was started; the reader unplugged recovered as before; a locked token after a restart of `pcscd` was opened by the second `hsmgate unlock` (the first fails and starts the module again). The PIN counter stayed at 3. Not run: two tokens of one module on real hardware (tested with a fake module), another module than OpenSC.
+
+Each start of the service with a wrong PIN in `pin_file` tries it once, so three restarts block the card (said from the code, not run).
+
+Not run: a second card (a replica or a restore from the DKEK backup), a physical pull of the card or of the reader's cable, a cut of the power of the machine.
 
 ## What the card does with the commands of the Card page (tried 2026-11-18, the same card, firmware 4.1, OpenSC 0.26.1 and pcsc-lite 2.3.3)
 
