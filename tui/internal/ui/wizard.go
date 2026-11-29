@@ -92,17 +92,20 @@ func (a *App) wizard() {
 		f := tview.NewForm()
 		f.AddInputField("PKCS#11 module", ans.Module, 0, nil, nil)
 		f.AddInputField("Token label", ans.TokenLabel, 24, nil, nil)
-		f.AddInputField("Token serial (optional)", ans.TokenSerial, 24, nil, nil)
+		f.AddInputField("Token serial (for a PIN file)", ans.TokenSerial, 24, nil, nil)
 		f.AddInputField("CKA_ID of the key pair (hex)", ans.CardKeyID, 44, nil, nil)
 		f.AddInputField("PIN file (empty: unlock by hand after each start)", ans.PinFile, 0, nil, nil)
 		next(f, func() error {
-			ans.Module, ans.TokenLabel, ans.TokenSerial, ans.CardKeyID, ans.PinFile = in(f, "PKCS#11 module"), in(f, "Token label"), in(f, "Token serial (optional)"), in(f, "CKA_ID of the key pair (hex)"), in(f, "PIN file (empty: unlock by hand after each start)")
+			ans.Module, ans.TokenLabel, ans.TokenSerial, ans.CardKeyID, ans.PinFile = in(f, "PKCS#11 module"), in(f, "Token label"), in(f, "Token serial (for a PIN file)"), in(f, "CKA_ID of the key pair (hex)"), in(f, "PIN file (empty: unlock by hand after each start)")
 			if ans.Module == "" || ans.CardKeyID == "" || (ans.TokenLabel == "" && ans.TokenSerial == "") {
 				return fmt.Errorf("the module, the label or serial of the token, and the CKA_ID of the key pair are needed.\n`pkcs11-tool --module MODULE -L` shows the token, `-O --type pubkey` the key pairs")
 			}
+			if ans.PinFile != "" && ans.TokenSerial == "" {
+				return fmt.Errorf("a PIN file needs the serial of the token (`pkcs11-tool --module MODULE -L`, \"serial num\"); or empty the PIN file")
+			}
 			return nil
 		})
-		return form("the card", f, "A PIN file is read once at start and is as secret as the PIN: mode 0400. Without it the card starts locked until you unlock it (Tokens, Unlock).")
+		return form("the card", f, "A PIN file is tried once, needs the serial of the token and is as secret as the PIN: mode 0400. Without it the card starts locked until you unlock it (Tokens, Unlock).")
 	})
 	// 3: key and client
 	pages = append(pages, func() tview.Primitive {

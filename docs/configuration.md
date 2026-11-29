@@ -49,9 +49,9 @@ The smallest working file is the one `hsmgate dev -dir DIR` writes (`DIR/hsmgate
 | `name` | required | the name the keys refer to |
 | `type` | required: `soft` or `pkcs11` | `soft`: private keys in files (tests, development, pilots: whoever reads the file has the key). `pkcs11`: a card or an HSM through a PKCS#11 module |
 | `keys` | required | `label: value`. `soft`: the **file** with the private key, 64 hexadecimal digits (a P-256 key; owned by the user of the service, no permission for group or others: 0400). `pkcs11`: the **CKA_ID** of the key pair, in hex |
-| `module` | `pkcs11`: required | the PKCS#11 library, for example `/usr/lib/x86_64-linux-gnu/opensc-pkcs11.so` |
-| `token_label` or `token_serial` | `pkcs11`: one of them | which token of the module |
-| `pin_file` | none: the token starts **locked** until `hsmgate unlock` | a file with the PIN, tried **once**: at start, or, if the card is not there then, when it is first seen (looked for every 3 seconds and by each call that needs it); the file is read at that moment. The card blocks after 3 wrong tries, and every start of the service tries it again. Owned by the user of the service, mode 0400 ([operations.md](operations.md)) |
+| `module` | `pkcs11`: required | the PKCS#11 library, for example `/usr/lib/x86_64-linux-gnu/opensc-pkcs11.so`. Give the full path: a bare name is accepted only when no token names another module |
+| `token_label` or `token_serial` | `pkcs11`: one of them; **`token_serial` is required with `pin_file`** | which token of the module (`pkcs11-tool --module … -L` shows both). `token_serial` is the surer one: a label also matches `label (…)`, and another card can carry the same label. When several tokens match, the first is used for public keys and **no PIN is sent by itself** (a `pin_file`, or the PIN kept for a lost session): an operator must `hsmgate unlock` |
+| `pin_file` | none: the token starts **locked** until `hsmgate unlock` | a file with the PIN, tried **once**: at start, or, if the card is not there then, when it is first seen (looked for every 3 seconds and by each call that needs it); the file is read at that moment. The card blocks after 3 wrong tries, and every start of the service tries it again. **Needs `token_serial`** (otherwise the service does not start): the PIN is not sent to whatever card carries a label. A serial is not proof of the device. Changing, adding or removing it needs a **restart**. Owned by the user of the service, mode 0400 ([operations.md](operations.md)) |
 
 ## Keys
 

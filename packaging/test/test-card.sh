@@ -19,7 +19,9 @@ chown -R hsmgate:hsmgate /var/lib/hsm-test
 printf '123456' > /etc/hsmgate/pin; chown hsmgate:hsmgate /etc/hsmgate/pin; chmod 0400 /etc/hsmgate/pin
 ok "a token with a key pair is on the 'card'"
 
-hsmgate-setup -auto -mode card -module "$MODULE" -token-label cardtest -card-key-id 01 -pin-file /etc/hsmgate/pin -key orders -client shop >/tmp/b.log 2>&1 || { cat /tmp/b.log; fail "hsmgate-setup -auto -mode card"; }
+SERIAL=$(pkcs11-tool --module "$MODULE" -L | sed -n '/token label *: *cardtest/,/serial num/s/^ *serial num *: *//p' | head -n1)
+[ -n "$SERIAL" ] || fail "no serial of the token"
+hsmgate-setup -auto -mode card -module "$MODULE" -token-label cardtest -token-serial "$SERIAL" -card-key-id 01 -pin-file /etc/hsmgate/pin -key orders -client shop >/tmp/b.log 2>&1 || { cat /tmp/b.log; fail "hsmgate-setup -auto -mode card"; }
 expect "the configuration names the card and the key pair" sh -c 'grep -q "type: pkcs11" /etc/hsmgate/hsmgate.yaml && grep -q "token_label: cardtest" /etc/hsmgate/hsmgate.yaml'
 expect "no key file was made (the key stays on the card)" sh -c '! ls /etc/hsmgate/soft-*.hex'
 expect "the setup did not open the card (a card is checked by the service, not by the setup)" sh -c '! grep -q "hsmgate check: the configuration is good" /tmp/b.log'

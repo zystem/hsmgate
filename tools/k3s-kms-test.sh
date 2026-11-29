@@ -15,7 +15,7 @@
 #
 # Why `disable` rewrites the Secrets: anything written while the provider was first is stored under it and is unreadable without the plug-in.
 # The software key is for a test: the cluster's Secrets are sealed under a key in a file on the same node.
-# CARD=1 (with CARD_KEY_ID=<CKA_ID hex>, CARD_PIN_FILE=<file>, CARD_LABEL=<token label>) uses a PKCS#11 token instead: the same EC key as another service may use, under the key name k8s-etcd.
+# CARD=1 (with CARD_KEY_ID=<CKA_ID hex>, CARD_PIN_FILE=<file>, CARD_LABEL=<token label>, CARD_SERIAL=<token serial>) uses a PKCS#11 token instead: the same EC key as another service may use, under the key name k8s-etcd.
 # The PIN file is read by hsmgate itself (once at each start); this script never reads or prints it. `rotate` needs a second key and is not available with CARD=1.
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "run as root on the k3s node" >&2; exit 1; }
@@ -77,12 +77,12 @@ backup() {
 write_config() { # $1 = number of key versions (1 or 2)
   if [ "${CARD:-0}" = 1 ]; then
     [ "$1" = 1 ] || { echo "rotate needs a second key: not available with CARD=1" >&2; return 1; }
-    : "${CARD_KEY_ID:?CARD_KEY_ID}" "${CARD_PIN_FILE:?CARD_PIN_FILE}"
+    : "${CARD_KEY_ID:?CARD_KEY_ID}" "${CARD_PIN_FILE:?CARD_PIN_FILE}" "${CARD_SERIAL:?CARD_SERIAL}"
     {
       echo "listen: 127.0.0.1:$PORT"
       echo "tls: {cert: $D/certs/srv.pem, key: $D/certs/srv.key, client_ca: $D/certs/ca.pem}"
       echo "audit: {file: $D/audit.log}"
-      echo "tokens: [{name: card, type: pkcs11, module: /usr/lib/x86_64-linux-gnu/opensc-pkcs11.so, token_label: ${CARD_LABEL:-cinim}, pin_file: $CARD_PIN_FILE, keys: {m: $CARD_KEY_ID}}]"
+      echo "tokens: [{name: card, type: pkcs11, module: /usr/lib/x86_64-linux-gnu/opensc-pkcs11.so, token_label: ${CARD_LABEL:-cinim}, token_serial: \"$CARD_SERIAL\", pin_file: $CARD_PIN_FILE, keys: {m: $CARD_KEY_ID}}]"
       echo "keys:"
       echo "  k8s-etcd: {versions: [{token: card, label: m}], aad: {mode: fixed, fixed: \"k8s-kms/v1|k8s-etcd\"}}"
       echo "clients:"

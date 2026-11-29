@@ -269,13 +269,14 @@ func TestOpensTheExampleOfTheRepository(t *testing.T) {
 
 func TestCardTokenAndGrantRemoval(t *testing.T) {
 	d := build(t)
-	if err := d.AddPKCS11Token("card", PKCS11{Module: "/usr/lib/opensc-pkcs11.so", TokenLabel: "cinim", PinFile: "/etc/hsmgate/pin"}); err != nil {
+	if err := d.AddPKCS11Token("card", PKCS11{Module: "/usr/lib/opensc-pkcs11.so", TokenLabel: "cinim", TokenSerial: "S1", PinFile: "/etc/hsmgate/pin"}); err != nil {
 		t.Fatal(err)
 	}
 	for what, err := range map[string]error{
-		"no module":  d.AddPKCS11Token("c2", PKCS11{TokenLabel: "x"}),
-		"no label":   d.AddPKCS11Token("c3", PKCS11{Module: "/m.so"}),
-		"card twice": d.AddPKCS11Token("card", PKCS11{Module: "/m.so", TokenLabel: "x"}),
+		"no module":                d.AddPKCS11Token("c2", PKCS11{TokenLabel: "x"}),
+		"no label":                 d.AddPKCS11Token("c3", PKCS11{Module: "/m.so"}),
+		"a PIN file and no serial": d.AddPKCS11Token("c4", PKCS11{Module: "/m.so", TokenLabel: "x", PinFile: "/p"}),
+		"card twice":               d.AddPKCS11Token("card", PKCS11{Module: "/m.so", TokenLabel: "x"}),
 	} {
 		if err == nil {
 			t.Errorf("%s was accepted", what)

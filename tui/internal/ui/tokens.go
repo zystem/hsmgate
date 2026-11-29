@@ -73,11 +73,11 @@ func (a *App) addCardToken() {
 		AddInputField("Name", "card", 24, nil, nil).
 		AddInputField("PKCS#11 module", def, 50, nil, nil).
 		AddInputField("Token label", "", 24, nil, nil).
-		AddInputField("Token serial (optional)", "", 24, nil, nil).
+		AddInputField("Token serial (for a PIN file)", "", 24, nil, nil).
 		AddInputField("PIN file (optional)", "", 50, nil, nil)
 	in := func(l string) string { return f.GetFormItemByLabel(l).(*tview.InputField).GetText() }
 	f.AddButton("Add", func() {
-		err := a.doc.AddPKCS11Token(in("Name"), store.PKCS11{Module: in("PKCS#11 module"), TokenLabel: in("Token label"), TokenSerial: in("Token serial (optional)"), PinFile: in("PIN file (optional)")})
+		err := a.doc.AddPKCS11Token(in("Name"), store.PKCS11{Module: in("PKCS#11 module"), TokenLabel: in("Token label"), TokenSerial: in("Token serial (for a PIN file)"), PinFile: in("PIN file (optional)")})
 		if err != nil {
 			a.fail(err)
 			return

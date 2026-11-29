@@ -1,7 +1,11 @@
 package backend
 
 import (
+	"fmt"
+	"os"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/miekg/pkcs11"
@@ -23,13 +27,30 @@ var libraries = struct {
 	m map[string]*library
 }{m: map[string]*library{}}
 
+// libraryOf gives the one library of a module, whatever the path that names it: the file behind a path (links followed) is known by its device and inode. The name is
+// remembered too, so that a module file replaced by an upgrade stays one library for the process that loaded it.
 func libraryOf(module string) *library {
 	libraries.Lock()
 	defer libraries.Unlock()
-	l := libraries.m[module]
+	names := []string{module}
+	if strings.ContainsRune(module, '/') {
+		if st, err := os.Stat(module); err == nil {
+			if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+				names = append(names, fmt.Sprintf("file %d:%d", sys.Dev, sys.Ino))
+			}
+		}
+	}
+	var l *library
+	for _, n := range names {
+		if l = libraries.m[n]; l != nil {
+			break
+		}
+	}
 	if l == nil {
 		l = &library{pause: restartPause}
-		libraries.m[module] = l
+	}
+	for _, n := range names {
+		libraries.m[n] = l
 	}
 	return l
 }

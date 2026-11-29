@@ -46,8 +46,9 @@ func run(args []string, stdout, stderr *os.File) int {
 	enable := fs.Bool("enable", false, "-auto: enable and start the systemd unit (default: yes when this is root and there is systemd; -enable=false: no)")
 	module := fs.String("module", "", "-auto, card: the PKCS#11 module (default: the OpenSC one, when it is found)")
 	tokenLabel := fs.String("token-label", "", "-auto, card: the label of the token")
+	tokenSerial := fs.String("token-serial", "", "-auto, card: the serial number of the token (needed for a PIN file)")
 	keyID := fs.String("card-key-id", "", "-auto, card: the CKA_ID of the key pair (hex)")
-	pinFile := fs.String("pin-file", "", "-auto, card: the file with the PIN, mode 0400 (default: pin in the directory of the configuration)")
+	pinFile := fs.String("pin-file", "", "-auto, card: the file with the PIN, mode 0400 (default with -token-serial: pin in the directory of the configuration; otherwise none)")
 	bin := fs.String("bin", "", "the hsmgate program (default: next to this tool, or on the PATH)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -92,12 +93,16 @@ func run(args []string, stdout, stderr *os.File) int {
 		if set["pin-file"] {
 			a.PinFile = *pinFile
 		}
-		a.TokenLabel, a.CardKeyID = *tokenLabel, *keyID
+		a.TokenLabel, a.TokenSerial, a.CardKeyID = *tokenLabel, *tokenSerial, *keyID
 		if set["config"] {
 			a.Dir = dirOf(*cfgPath)
 			if !set["pin-file"] {
 				a.PinFile = a.Dir + "/pin"
 			}
+		}
+		// a PIN file is bound to one card: with no serial and no -pin-file the card is unlocked by hand
+		if !set["pin-file"] && a.TokenSerial == "" {
+			a.PinFile = ""
 		}
 		if *allow != "" {
 			a.ContextMode = true

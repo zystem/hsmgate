@@ -128,6 +128,9 @@ func (a Answers) Validate() error {
 		if a.TokenLabel == "" && a.TokenSerial == "" {
 			missing = append(missing, "the label of the token (-token-label)")
 		}
+		if a.PinFile != "" && a.TokenSerial == "" {
+			missing = append(missing, "the serial number of the token for the PIN file (-token-serial; `pkcs11-tool --module MODULE -L` shows it), or no PIN file (-pin-file \"\")")
+		}
 		if a.CardKeyID == "" {
 			missing = append(missing, "the CKA_ID of the key pair in hex (-card-key-id)")
 		}

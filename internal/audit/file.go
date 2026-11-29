@@ -109,20 +109,23 @@ func openAppend(path string) (*os.File, error) {
 	return f, nil
 }
 
-// endsMidLine reports whether the last byte of a file of that size is not a newline: a write that was cut short by a power loss or a full disk. A file that cannot be read is
-// taken to end well.
-func endsMidLine(path string, size int64) bool {
-	if size == 0 {
+// endsMidLine reports whether the last byte of the open file (st) is not a newline: a write that was cut short by a power loss or a full disk. The file is read through the
+// path, and only if that is still the same file. When the end cannot be seen it is taken to be unfinished: an empty line costs nothing, a line glued to a piece is lost.
+func endsMidLine(path string, st os.FileInfo) bool {
+	if st.Size() == 0 {
 		return false
 	}
 	r, err := os.Open(path) // #nosec G304 -- the operator's audit file
 	if err != nil {
-		return false
+		return true
 	}
 	defer r.Close()
+	if got, err := r.Stat(); err != nil || !os.SameFile(got, st) {
+		return true
+	}
 	var last [1]byte
-	if _, err := r.ReadAt(last[:], size-1); err != nil {
-		return false
+	if _, err := r.ReadAt(last[:], st.Size()-1); err != nil {
+		return true
 	}
 	return last[0] != '\n'
 }
@@ -138,7 +141,7 @@ func (a *File) open() error {
 		return err
 	}
 	a.f, a.size = f, st.Size()
-	a.midLine = st.Mode().IsRegular() && endsMidLine(a.path, st.Size())
+	a.midLine = st.Mode().IsRegular() && endsMidLine(a.path, st)
 	a.dirDirty = true // it may have been created, or another file now has the name
 	return nil
 }

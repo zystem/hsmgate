@@ -139,3 +139,16 @@ func TestARetiredTokenTriesNoWaitingPIN(t *testing.T) {
 		t.Errorf("logins %d", f.logins)
 	}
 }
+
+func TestStopWaitingForgetsThePIN(t *testing.T) {
+	p, f := absentFake(time.Millisecond)
+	defer p.Close()
+	src := &pinSource{pin: "123456"}
+	p.UnlockFrom(src.read, nil)
+	p.StopWaiting()
+	plug(p, f)
+	time.Sleep(20 * time.Millisecond)
+	if p.lookForToken() || logins(p, f) != 0 {
+		t.Errorf("logins %d", f.logins)
+	}
+}

@@ -28,7 +28,7 @@ services:
     #      a. make the file owned by ROOT, mode 0400 (the container runs as root without capabilities, so a file of another owner is not readable):
     #           install -d -m 0700 secrets && printf '%s' "$PIN" | sudo install -o root -g root -m 0400 /dev/stdin secrets/pin
     #      b. uncomment `secrets: [hsmgate_pin]` below and the `secrets:` block at the end of this file
-    #      c. in hsmgate.yaml give the token  pin_file: /run/secrets/hsmgate_pin
+    #      c. in hsmgate.yaml give the token  token_serial and pin_file: /run/secrets/hsmgate_pin
     #    The PIN is tried ONCE at every start. A wrong PIN costs a try of the card (it blocks after 3) at each restart of the container.
     # secrets: [hsmgate_pin]
     # reload the configuration and certificates:

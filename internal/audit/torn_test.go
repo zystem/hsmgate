@@ -105,3 +105,44 @@ func TestFileModeUnderAStrictUmask(t *testing.T) {
 		t.Errorf("a file that was there: %o", m)
 	}
 }
+
+// An end that cannot be seen is taken to be unfinished: the next line stands on its own.
+func TestFileWhoseEndCannotBeRead(t *testing.T) {
+	dir := t.TempDir()
+	p, other := filepath.Join(dir, "audit.log"), filepath.Join(dir, "other.log")
+	for path, s := range map[string]string{p: "tor", other: "whole\n"} {
+		if err := os.WriteFile(path, []byte(s), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !endsMidLine(other, st) {
+		t.Error("another file at the path (renamed in between) was taken for this one")
+	}
+	if !endsMidLine(filepath.Join(dir, "gone"), st) {
+		t.Error("a file that cannot be opened was taken to end well")
+	}
+	if os.Geteuid() == 0 {
+		return // root reads it anyway
+	}
+	if err := os.Chmod(p, 0o200); err != nil {
+		t.Fatal(err)
+	}
+	f, err := OpenFile(p, 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Write([]byte("two\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, p); got != "tor\ntwo\n" {
+		t.Errorf("%q", got)
+	}
+}
