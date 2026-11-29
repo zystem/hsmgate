@@ -100,4 +100,11 @@ Found by these runs and fixed: a configuration written by root was not readable 
 
 **arm64 (run on 2026-11-20):** `hsmgate` and `hsmgate-setup` were built from the source of this branch on Debian 13 arm64 (qemu emulation, Go 1.x from the official tarball, vendored modules): both start and print `arm64-test` for `version`, and `hsmgate dev` sealed and opened a value (`my secret`) with the software token. The arm64 *packages* (deb, rpm) and the release do not exist: the release workflow builds amd64 only. The CI job `arm64` (a native `ubuntu-24.04-arm` runner) builds both programs and runs the tests on every change (added 2026-11-20; not run yet on GitHub at the time of writing). Not run: arm64 on real hardware, a card on arm64.
 
+**Run on the files of the release v0.10.2 (2026-11-29, downloaded from the release and verified first):**
+
+- *rpm, AlmaLinux 10.2 (a KVM machine), SELinux enforcing, upgrade from 0.10.1*: 0.10.1 installed, `hsmgate-setup -auto`, a text sealed; `dnf upgrade` said that the running service still has the old program and left it running, `/etc/hsmgate` was byte for byte as before, `rpm -V` was clean; `check` passed, the old text opened before and after `systemctl restart`, `reload` worked;
+- *rpm, the same machine, from nothing*: the unit stayed off until the setup, then a seal and open and a restart; `rpm -V` clean, no AVC denial, the process in `unconfined_service_t`; `dnf remove` kept the configuration;
+- *deb, a `debian:13` container (no systemd), upgrade from 0.10.1*: `dpkg -V` clean, `/etc/hsmgate` unchanged, the old process kept serving, the new one opened the old text;
+- *deb, a development host (Debian 13) with a SmartCard-HSM, upgrade from 0.9.2*: `check` of the new program passed on the existing configuration before the upgrade; `apt-get install` left `/etc/hsmgate` unchanged, `dpkg -V` clean; after `systemctl restart` the card and the key file were `ready`.
+
 **Not run:** the rpm on Rocky or RHEL with a card, the AppImage with a card, the upgrade of a card service by the package (the unit is not restarted by the package, by design).
