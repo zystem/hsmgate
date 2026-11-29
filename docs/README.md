@@ -32,7 +32,7 @@ What hsmgate is, and a one-minute try: [the README](../README.md). The rest, by 
 ## I check how it is made
 - [security-requirements.md](security-requirements.md), [assurance-case.md](assurance-case.md), [security-policies.md](security-policies.md), [long-running-checks.md](long-running-checks.md)
 - [transit-face.md](transit-face.md): the design, and what was tried (the "Verified" sections say what was run)
-- Records, in date order: [audit-2026-10.md](audit-2026-10.md), [audit-self-2026-10-21.md](audit-self-2026-10-21.md), [audit-response-2026-10-21.md](audit-response-2026-10-21.md), [security-audit-2026-10-21/](security-audit-2026-10-21/), [review.md](review.md); the plan: [project-plan.md](project-plan.md)
+- Records, in date order: [audit-2026-10.md](audit-2026-10.md), [audit-self-2026-10-21.md](audit-self-2026-10-21.md), [audit-response-2026-10-21.md](audit-response-2026-10-21.md), [security-audit-2026-10-21/](security-audit-2026-10-21/), [security-review-2026-11/](security-review-2026-11/), [review.md](review.md); the plan: [project-plan.md](project-plan.md)
 
 ## I contribute
 - [CONTRIBUTING](../CONTRIBUTING.md), [GOVERNANCE](../GOVERNANCE.md), [releasing.md](releasing.md), [SECURITY](../SECURITY.md), [CODE OF CONDUCT](../CODE_OF_CONDUCT.md)
