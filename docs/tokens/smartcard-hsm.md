@@ -35,7 +35,7 @@ On the same card (firmware 4.1) with hsmgate 0.10.1, Debian 13, OpenSC 0.26.1, p
 
 **The released 0.10.2** (the deb of the release, the same card and machine, 2026-11-29): three restarts of `pcscd` under load recovered, one 503 and about 1.2 to 1.4 s each; `pcscd` stopped for 12 s recovered about 2 s after it was started; a locked token after a restart of `pcscd`: the first `hsmgate unlock` failed (status 1), the second succeeded with status 0. The PIN counter stayed at 3. Decrypts on the card: p50 58 ms under that load. Not run with the release: the reader unplugged, a wrong PIN.
 
-**After 0.10.2** a `pin_file` waits for a card that is not there at start: the one try is made when the card is first seen. Tested with a fake module only; not run on a card.
+**After 0.10.2** a `pin_file` waits for a card that is not there at start: the one try is made when the card is first seen. Run on the same card on 2026-11-29 with a build of this change, the reader unplugged (`authorized=0`, in the machine) before the start: the card was `absent`, and `ready` 1.8 s after the reader was back with no call at all, and 1.1 s after under a load of decrypts (503 `token unavailable` until then). The PIN counter stayed at 3. Not run: a wrong PIN that waits, a `pcscd` that is not running at start.
 
 Each start of the service with a wrong PIN in `pin_file` tries it once, so three restarts block the card (said from the code, not run).
 
