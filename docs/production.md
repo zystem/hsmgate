@@ -11,7 +11,7 @@ A checklist, in the order that costs least to fix. Each line says what to do and
 ## 2. The PIN
 
 - [ ] **Decide who unlocks after a restart.** Without `pin_file` the service starts **locked**: `encrypt` works, `decrypt` and `rewrap` answer 503 until someone runs `hsmgate unlock`. That is the safest and the most work; plan who does it and how they are told.
-- [ ] **If you use `pin_file`**, the PIN then rests on the machine. The file is owned by the service user, mode 0400, tried once at start; a systemd credential does not qualify ([operations.md](operations.md), "Start, unlock, reload"). Never put a PIN in the configuration, the environment or an argument.
+- [ ] **If you use `pin_file`**, the PIN then rests on the machine. The file is owned by the service user, mode 0400, tried once (at start, or when the card is first seen); a systemd credential does not qualify ([operations.md](operations.md), "Start, unlock, reload"). Never put a PIN in the configuration, the environment or an argument.
 
 ## 3. Who may do what (the policy)
 
@@ -55,7 +55,7 @@ A checklist, in the order that costs least to fix. Each line says what to do and
 
 - [ ] Restart the service and unlock it, from a clean state, by the procedure you wrote.
 - [ ] Take the card out (or stop `pcscd`): clients see 503 `unavailable`, retryable; put it back and they recover with no restart. With 0.10.1 and earlier a restart of `pcscd` needs a restart of hsmgate too ([tokens/smartcard-hsm.md](tokens/smartcard-hsm.md), "A card that goes away").
-- [ ] Start the service with the reader unplugged, then plug it in: the card stays `locked` until `hsmgate unlock` or a restart (the `pin_file` is read at start only).
+- [ ] Start the service with the reader unplugged, then plug it in: with a `pin_file` the card becomes `ready` within a few seconds, without one it stays `locked` until `hsmgate unlock`. With 0.10.2 and earlier it stays `locked` either way.
 - [ ] Restore the key onto the second card and open something sealed by the first.
 - [ ] Rotate a key (add a version), `rewrap` something, and read the audit lines for it ([operations.md](operations.md), "Rotating a key").
 - [ ] Refuse a client (remove it, reload) and see its calls become `forbidden` in the audit.

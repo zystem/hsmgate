@@ -126,7 +126,7 @@ type Token struct {
 	Module      string `yaml:"module"`
 	TokenLabel  string `yaml:"token_label"`
 	TokenSerial string `yaml:"token_serial"`
-	// PinFile: tried once at start. Without it the token starts locked until `hsmgate unlock`.
+	// PinFile: tried once, at start or when the token is first there. Without it the token starts locked until `hsmgate unlock`.
 	PinFile string `yaml:"pin_file"`
 }
 

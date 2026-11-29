@@ -51,7 +51,7 @@ The smallest working file is the one `hsmgate dev -dir DIR` writes (`DIR/hsmgate
 | `keys` | required | `label: value`. `soft`: the **file** with the private key, 64 hexadecimal digits (a P-256 key; owned by the user of the service, no permission for group or others: 0400). `pkcs11`: the **CKA_ID** of the key pair, in hex |
 | `module` | `pkcs11`: required | the PKCS#11 library, for example `/usr/lib/x86_64-linux-gnu/opensc-pkcs11.so` |
 | `token_label` or `token_serial` | `pkcs11`: one of them | which token of the module |
-| `pin_file` | none: the token starts **locked** until `hsmgate unlock` | a file with the PIN, tried **once** at start (the card blocks after 3 wrong tries). Owned by the user of the service, mode 0400 ([operations.md](operations.md)) |
+| `pin_file` | none: the token starts **locked** until `hsmgate unlock` | a file with the PIN, tried **once**: at start, or, if the card is not there then, when it is first seen (looked for every 3 seconds and by each call that needs it); the file is read at that moment. The card blocks after 3 wrong tries, and every start of the service tries it again. Owned by the user of the service, mode 0400 ([operations.md](operations.md)) |
 
 ## Keys
 

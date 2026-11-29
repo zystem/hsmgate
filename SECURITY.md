@@ -22,7 +22,7 @@ hsmgate stands in front of a key token, so a report of a weakness is welcome and
 - **End of support**: when a release is no longer supported it is said in the release notes of the release that replaces it. A release that is more than one minor release behind, or older than 30 days after its successor, receives no security updates.
 - How a release is verified: [docs/verifying-releases.md](docs/verifying-releases.md). The policies for dependencies, analysis and secrets: [docs/security-policies.md](docs/security-policies.md). How the project is run: [GOVERNANCE.md](GOVERNANCE.md).
 
-The threat model is in [docs/threat-model.md](docs/threat-model.md) and the audits and responses are in `docs/security-audit-*` and `docs/audit-response-*`.
+The threat model is in [docs/threat-model.md](docs/threat-model.md) and the audits and responses are in `docs/security-audit-*`, `docs/security-review-*` and `docs/audit-response-*`.
 
 ## Vulnerabilities in components that do not affect the project
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **A card that is not there at start is unlocked with its `pin_file` when it appears.** Before, it stayed `locked` until `hsmgate unlock` or a restart. The PIN is still tried once: when the card is first seen (looked for every 3 seconds), and never again after that answer.
+
 ## 0.10.2 — 2026-11-29
 
 Two faults found on a smart card with 0.10.1. No setting changes.

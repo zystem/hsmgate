@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/miekg/pkcs11"
 )
@@ -31,6 +32,9 @@ type module interface {
 	Initialize(opts ...pkcs11.InitializeOption) error
 	Finalize() error
 }
+
+// lookEvery is how often a token that is not there is looked for while a PIN waits for it.
+const lookEvery = 3 * time.Second
 
 // PKCS11Config describes a PKCS#11 token; Keys maps a label (as the configuration names it) to the CKA_ID of the key pair, in hex.
 type PKCS11Config struct {
@@ -75,6 +79,10 @@ type core struct {
 	lib    *library // shared with the other tokens of the same module
 	gen    uint64   // the start of the module that the session belongs to
 	broken bool     // the module answered that it no longer works: it is started again when this operation is over
+
+	source func() ([]byte, error) // reads a PIN that waits for the token to be there; nil once it was tried (see UnlockFrom)
+	tried  func(error)            // told how that try ended
+	look   time.Duration          // how often the token is looked for while the PIN waits
 }
 
 // OpenPKCS11 loads the module. The token is looked for at the first call, so the service can start with the card out.
@@ -94,7 +102,7 @@ func OpenPKCS11(cfg PKCS11Config) (*PKCS11, error) {
 }
 
 func newPKCS11(cfg PKCS11Config, m module) *PKCS11 {
-	return &PKCS11{core: &core{cfg: cfg, m: m, lib: &library{pause: restartPause}}, keys: cfg.Keys, points: map[string][]byte{}}
+	return &PKCS11{core: &core{cfg: cfg, m: m, lib: &library{pause: restartPause}, look: lookEvery}, keys: cfg.Keys, points: map[string][]byte{}}
 }
 
 // View makes a view of the same token with another label -> CKA_ID map; nothing changes for the views that exist.
@@ -125,7 +133,11 @@ func (p *core) Unlock(pin []byte) error {
 	defer p.mu.Unlock()
 	defer p.enter()()
 	p.refused = false
+	// the PIN of the operator is the one that is tried: a PIN that waits must not go first. It goes on waiting if the token is not reached.
+	waiting := p.source
+	p.source = nil
 	if err := p.ensureSession(); err != nil {
+		p.source = waiting
 		return err
 	}
 	if p.loggedIn {
@@ -135,7 +147,69 @@ func (p *core) Unlock(pin []byte) error {
 	return p.login(pin)
 }
 
+// UnlockFrom logs in with the PIN that read gives, once: now if the token is there, otherwise when it is first seen (it is looked for every few seconds, and by each call
+// that needs it). The PIN is read at that moment, and after that one try it is not read again, whatever the answer; done is told the answer. The error says why the token
+// was not unlocked now, and waiting that the try is still to come.
+func (p *core) UnlockFrom(read func() ([]byte, error), done func(error)) (waiting bool, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	defer p.enter()()
+	var result error
+	p.source = read
+	p.tried = func(e error) { result = e }
+	err = p.ensureSession()
+	if p.source == nil {
+		p.tried = nil
+		return false, result
+	}
+	p.tried = done
+	go p.watch(p.look)
+	return true, err
+}
+
+// watch looks for the token while a PIN waits for it.
+func (p *core) watch(every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for range t.C {
+		if !p.lookForToken() {
+			return
+		}
+	}
+}
+
+// lookForToken opens a session if the token is there, which tries the PIN that waits; it answers whether the PIN still waits.
+func (p *core) lookForToken() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.source == nil || p.closed {
+		return false
+	}
+	defer p.enter()()
+	p.ensureSession() // the token not being there is what is waited for; what a try with the PIN answered goes to tried
+	return p.source != nil
+}
+
+// tryWaiting reads the PIN that waited and tries it: the one try. A refusal is not an error of the session: the token is locked.
+func (p *core) tryWaiting() error {
+	read := p.source
+	p.source = nil
+	pin, err := read()
+	if err == nil {
+		err = p.login(pin)
+		clear(pin)
+	}
+	if p.tried != nil {
+		p.tried(err)
+	}
+	if errors.Is(err, ErrUnavailable) {
+		return err
+	}
+	return nil
+}
+
 func (p *core) login(pin []byte) error {
+	p.source = nil // a PIN has reached the token: one that waits is not tried after it
 	err := p.m.Login(p.sh, pkcs11.CKU_USER, string(pin))
 	switch {
 	case err == nil || isErr(err, pkcs11.CKR_USER_ALREADY_LOGGED_IN):
@@ -161,6 +235,7 @@ func (p *core) Close() {
 	defer p.mu.Unlock()
 	defer p.enter()()
 	p.closed = true
+	p.source = nil
 	if p.open {
 		p.m.Logout(p.sh)
 		p.dropSession()
@@ -253,6 +328,9 @@ func (p *core) ensureSession() error {
 	p.epoch++
 	if len(p.pin) > 0 && !p.refused {
 		return p.login(p.pin)
+	}
+	if p.source != nil {
+		return p.tryWaiting()
 	}
 	return nil
 }
