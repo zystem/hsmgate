@@ -224,10 +224,7 @@ func (s *Server) prepare(cfg *config.Config, old *generation) (gen *generation, 
 			fresh[t.Name] = p
 			tokens[t.Name] = p
 			if t.PinFile != "" {
-				if e := unlockFromFile(p, t.PinFile); e != nil {
-					// the PIN is tried once; the service starts locked and says why
-					fmt.Fprintf(os.Stderr, "hsmgate: token %s stays locked: %v\n", t.Name, e)
-				}
+				unlockFromFile(p, t.Name, t.PinFile)
 			}
 		}
 	}
@@ -484,20 +481,46 @@ func (s *Server) Serve(l net.Listener) error {
 	return s.HTTP.ServeTLS(l, "", "")
 }
 
-func unlockFromFile(u Unlocker, path string) error {
+// waitingUnlocker is a token that can keep a PIN source until it is there (backend.PKCS11).
+type waitingUnlocker interface {
+	UnlockFrom(read func() ([]byte, error), done func(error)) (waiting bool, err error)
+}
+
+// unlockFromFile unlocks a token with its pin_file: the PIN is tried once, now or when the token is first there. The service starts either way and says why a token is locked.
+func unlockFromFile(u waitingUnlocker, name, path string) {
+	read := func() ([]byte, error) { return readPIN(path) }
+	// a file that cannot be read is said at the start, not when the card arrives
+	pin, err := read()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "hsmgate: token %s stays locked: %v\n", name, err)
+		return
+	}
+	clear(pin)
+	waiting, err := u.UnlockFrom(read, func(err error) {
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hsmgate: token %s stays locked: %v\n", name, err)
+			return
+		}
+		fmt.Fprintf(os.Stderr, "hsmgate: token %s is there now and was unlocked with its pin_file\n", name)
+	})
+	switch {
+	case waiting:
+		fmt.Fprintf(os.Stderr, "hsmgate: token %s is not there yet; its pin_file will be tried when it is: %v\n", name, err)
+	case err != nil:
+		fmt.Fprintf(os.Stderr, "hsmgate: token %s stays locked: %v\n", name, err)
+	}
+}
+
+// readPIN reads a PIN file; the line end is not a part of the PIN. The caller clears what it gets.
+func readPIN(path string) ([]byte, error) {
 	pin, err := backend.ReadSecretFile(path, 256)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for len(pin) > 0 && (pin[len(pin)-1] == '\n' || pin[len(pin)-1] == '\r') {
 		pin = pin[:len(pin)-1]
 	}
-	defer func() {
-		for i := range pin {
-			pin[i] = 0
-		}
-	}()
-	return u.Unlock(pin)
+	return pin, nil
 }
 
 func closeTokens(m map[string]backend.Token) {

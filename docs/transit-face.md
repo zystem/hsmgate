@@ -50,7 +50,7 @@ it unsealed by itself through hsmgate and returned the secret; the audit shows `
 ## The PKCS#11 backend (P3)
 
 `type: pkcs11` token (`module`, `token_label` or `token_serial`, `keys: label -> CKA_ID`). The public key is read without a PIN; `encrypt` works while the token is locked (it needs the public key only). `decrypt`/`rewrap` need the login:
-the PIN comes from `pin_file` (one try at start) or from `hsmgate unlock -token NAME` over the admin socket (`admin_socket`, mode 0600; the PIN from the terminal or `-pin-stdin`, kept in memory). A refused PIN is never retried by the service
+the PIN comes from `pin_file` (one try: at start, or when the card is first seen) or from `hsmgate unlock -token NAME` over the admin socket (`admin_socket`, mode 0600; the PIN from the terminal or `-pin-stdin`, kept in memory). A refused PIN is never retried by the service
 (the card blocks at 3): it answers 503 `locked`, retryable, until an operator unlocks again. A lost session or a removed token is reopened at the next call (state `absent` meanwhile); the PIN is remembered in memory only to log in again after that.
 Unix socket paths are limited to ~108 bytes (use a short path).
 
