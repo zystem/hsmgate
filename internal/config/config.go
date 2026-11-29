@@ -126,7 +126,7 @@ type Token struct {
 	Module      string `yaml:"module"`
 	TokenLabel  string `yaml:"token_label"`
 	TokenSerial string `yaml:"token_serial"`
-	// PinFile: tried once, at start or when the token is first there. Without it the token starts locked until `hsmgate unlock`.
+	// PinFile: tried once, at start or when the token is first there; needs TokenSerial. Without it the token starts locked until `hsmgate unlock`.
 	PinFile string `yaml:"pin_file"`
 }
 
@@ -404,7 +404,14 @@ func (c *Config) Validate() error {
 				}
 			}
 		}
+		// the PIN of a file goes to the card with nobody looking: it is bound to one card, not to a label that another card can carry
+		if t.Type == "pkcs11" && t.PinFile != "" && t.TokenSerial == "" {
+			return fmt.Errorf("token %s: pin_file needs token_serial (`pkcs11-tool --module %s -L` shows it as \"serial num\")", t.Name, t.Module)
+		}
 		tokens[t.Name] = t
+	}
+	if err := oneNamePerModule(c.Tokens); err != nil {
+		return err
 	}
 	for name, k := range c.Keys {
 		if len(k.Versions) == 0 {
@@ -929,6 +936,25 @@ func checkAudiences(list []string) error {
 			return fmt.Errorf("%q is listed twice", a)
 		}
 		seen[a] = true
+	}
+	return nil
+}
+
+// oneNamePerModule: tokens of one PKCS#11 module share its start and stop, and the service knows two paths of one file as one module. A bare name (found by the dynamic
+// loader) cannot be compared with another spelling, so it must be the only one.
+func oneNamePerModule(tokens []Token) error {
+	names := map[string]bool{}
+	bare := ""
+	for _, t := range tokens {
+		if t.Type == "pkcs11" {
+			names[t.Module] = true
+			if !strings.ContainsRune(t.Module, '/') {
+				bare = t.Module
+			}
+		}
+	}
+	if bare != "" && len(names) > 1 {
+		return fmt.Errorf("module %q is a bare name beside other modules: give every pkcs11 token the full path of its module", bare)
 	}
 	return nil
 }

@@ -4,6 +4,13 @@ The latest release is supported, and the previous minor release for 30 days ([SE
 
 General steps: read the notes; run `hsmgate check -config …` with the new binary (it needs no PIN); replace the binary or the image (pin the digest); restart; `hsmgate unlock`; look at the audit log. A configuration that the new version refuses is refused at the start, not at the first request. SIGHUP reloads the configuration without a restart for what a reload may change (not the listener, the admin socket, the audit file, the limits, the enabled faces).
 
+## 0.10.2 to the next release (Unreleased)
+
+- **A reload refuses a change of `pin_file`** of a token that stays (it was accepted and did nothing): restart.
+- **No PIN is sent by itself when several tokens match.** If more than one card or PIN slot matches `token_label` or `token_serial`, a `pin_file` is not used and a lost session is not logged in again; set `token_serial` or the full label. Before, the first one got the PIN.
+- **A bare module name** (`opensc-pkcs11.so`) is refused when another token names another module: write full paths.
+- **Breaking: `pin_file` needs `token_serial`.** A configuration with a `pin_file` and no serial is refused: the service does not start. Before upgrading, read the serial (`pkcs11-tool --module MODULE -L`, "serial num") and add `token_serial: "…"` to the token (quotes: a serial of digits must stay a string); `hsmgate check` with the new binary says if it is missing. `hsmgate-setup` has the flag `-token-serial` and writes no `pin_file` without it.
+
 ## 0.10.1 to 0.10.2
 
 - Nothing to set.

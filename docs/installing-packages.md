@@ -39,7 +39,7 @@ sudo HSMGATE_SETUP_AUTO=1 apt install -y ./hsmgate_X.Y.Z_amd64.deb
 sudo hsmgate-setup -auto -listen 0.0.0.0:8443 -names hsm.example.org -key orders -client shop -context-prefixes orders/
 ```
 
-It prints what it made and the commands that work now. The flags are in [setup-tool.md](setup-tool.md#flags). With a card: `-mode card -module … -token-label … -card-key-id …` ([tokens/smartcard-hsm.md](tokens/smartcard-hsm.md)); the key pair must already be on the card.
+It prints what it made and the commands that work now. The flags are in [setup-tool.md](setup-tool.md#flags). With a card: `-mode card -module … -token-label … -card-key-id …`, and `-token-serial …` if the service is to read the PIN from a file (without it no `pin_file` is written) ([tokens/smartcard-hsm.md](tokens/smartcard-hsm.md)); the key pair must already be on the card.
 
 ### Upgrading
 

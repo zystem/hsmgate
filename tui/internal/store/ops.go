@@ -64,6 +64,9 @@ func (d *Doc) AddPKCS11Token(name string, p PKCS11) error {
 	if plain(p.TokenLabel) == "" && plain(p.TokenSerial) == "" {
 		return fmt.Errorf("name the token by its label or its serial number")
 	}
+	if p.PinFile != "" && plain(p.TokenSerial) == "" {
+		return fmt.Errorf("a PIN file needs the serial number of the token")
+	}
 	t := newMap("name", name, "type", "pkcs11", "module", p.Module)
 	if p.TokenLabel != "" {
 		set(t, "token_label", scalar(p.TokenLabel))

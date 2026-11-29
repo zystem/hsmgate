@@ -11,7 +11,7 @@ A checklist, in the order that costs least to fix. Each line says what to do and
 ## 2. The PIN
 
 - [ ] **Decide who unlocks after a restart.** Without `pin_file` the service starts **locked**: `encrypt` works, `decrypt` and `rewrap` answer 503 until someone runs `hsmgate unlock`. That is the safest and the most work; plan who does it and how they are told.
-- [ ] **If you use `pin_file`**, the PIN then rests on the machine. The file is owned by the service user, mode 0400, tried once (at start, or when the card is first seen); a systemd credential does not qualify ([operations.md](operations.md), "Start, unlock, reload"). Never put a PIN in the configuration, the environment or an argument.
+- [ ] **If you use `pin_file`**, the PIN then rests on the machine. The file is owned by the service user, mode 0400, tried once (at start, or when the card is first seen); a systemd credential does not qualify ([operations.md](operations.md), "Start, unlock, reload"). Never put a PIN in the configuration, the environment or an argument. `token_serial` is required with it; keep the reader where nobody can swap the card: matching a serial is not proof of the device.
 
 ## 3. Who may do what (the policy)
 

@@ -4,6 +4,15 @@
 
 - **A card that is not there at start is unlocked with its `pin_file` when it appears.** Before, it stayed `locked` until `hsmgate unlock` or a restart. The PIN is still tried once: when the card is first seen (looked for every 3 seconds), and never again after that answer.
 
+The findings of the security review of 2026-11-29 ([docs/security-review-2026-11/](docs/security-review-2026-11/README.md)); [upgrading.md](docs/upgrading.md):
+
+- **Breaking: `pin_file` needs `token_serial`**; `hsmgate-setup` takes `-token-serial`.
+- **No PIN is sent by itself when several tokens match** the configuration.
+- **A reload refuses a change of a token's `pin_file`**, and a token that a reload removes tries no PIN that was waiting.
+- Two paths to one PKCS#11 module are one module for its restarts; a bare module name beside other modules is refused.
+- A PIN the card did not check (`CKR_USER_ALREADY_LOGGED_IN`) is not kept for later logins.
+- An audit file whose end cannot be read (or that was renamed in between) is given a newline before the next line, so that the line cannot be glued to a cut-off one.
+
 ## 0.10.2 — 2026-11-29
 
 Two faults found on a smart card with 0.10.1. No setting changes.

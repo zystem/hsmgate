@@ -36,6 +36,9 @@ type module interface {
 // lookEvery is how often a token that is not there is looked for while a PIN waits for it.
 const lookEvery = 3 * time.Second
 
+// ErrAmbiguousToken says why a PIN is not sent without an operator: it could go to the wrong card.
+var ErrAmbiguousToken = errors.New("more than one token matches, so no PIN is sent by itself: set token_serial (or the full token_label)")
+
 // PKCS11Config describes a PKCS#11 token; Keys maps a label (as the configuration names it) to the CKA_ID of the key pair, in hex.
 type PKCS11Config struct {
 	Module      string
@@ -83,6 +86,8 @@ type core struct {
 	source func() ([]byte, error) // reads a PIN that waits for the token to be there; nil once it was tried (see UnlockFrom)
 	tried  func(error)            // told how that try ended
 	look   time.Duration          // how often the token is looked for while the PIN waits
+
+	ambiguous bool // more than one token in the readers matched when the session was opened: no PIN is sent by itself
 }
 
 // OpenPKCS11 loads the module. The token is looked for at the first call, so the service can start with the card out.
@@ -91,13 +96,17 @@ func OpenPKCS11(cfg PKCS11Config) (*PKCS11, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("cannot load %s", cfg.Module)
 	}
-	if err := ctx.Initialize(); err != nil {
+	lib := libraryOf(cfg.Module)
+	lib.mu.Lock() // no other token of the module is inside it, or restarts it, while it is initialised
+	err := ctx.Initialize()
+	lib.mu.Unlock()
+	if err != nil {
 		if e, ok := err.(pkcs11.Error); !ok || e != pkcs11.CKR_CRYPTOKI_ALREADY_INITIALIZED {
 			return nil, fmt.Errorf("C_Initialize: %w", err)
 		}
 	}
 	p := newPKCS11(cfg, ctx)
-	p.lib = libraryOf(cfg.Module)
+	p.lib = lib
 	return p, nil
 }
 
@@ -162,6 +171,9 @@ func (p *core) UnlockFrom(read func() ([]byte, error), done func(error)) (waitin
 		p.tried = nil
 		return false, result
 	}
+	if err == nil && p.ambiguous {
+		err = ErrAmbiguousToken
+	}
 	p.tried = done
 	go p.watch(p.look)
 	return true, err
@@ -186,8 +198,27 @@ func (p *core) lookForToken() bool {
 		return false
 	}
 	defer p.enter()()
+	if p.ambiguous && !p.loggedIn {
+		p.dropSession() // look again: the other token may be gone
+	}
 	p.ensureSession() // the token not being there is what is waited for; what a try with the PIN answered goes to tried
 	return p.source != nil
+}
+
+// StopWaiting forgets a PIN that waits for the token: the configuration that named it is gone.
+func (p *core) StopWaiting() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.source = nil
+}
+
+// lockedError is the answer of a token that is open and not logged in. With several matching tokens the session is dropped, so that the next call looks again.
+func (p *core) lockedError() error {
+	if p.ambiguous {
+		p.dropSession()
+		return fmt.Errorf("%w: %v", ErrLocked, ErrAmbiguousToken)
+	}
+	return ErrLocked
 }
 
 // tryWaiting reads the PIN that waited and tries it: the one try. A refusal is not an error of the session: the token is locked.
@@ -212,9 +243,12 @@ func (p *core) login(pin []byte) error {
 	p.source = nil // a PIN has reached the token: one that waits is not tried after it
 	err := p.m.Login(p.sh, pkcs11.CKU_USER, string(pin))
 	switch {
-	case err == nil || isErr(err, pkcs11.CKR_USER_ALREADY_LOGGED_IN):
+	case err == nil:
 		p.loggedIn = true
 		p.pin = append(p.pin[:0], pin...)
+		return nil
+	case isErr(err, pkcs11.CKR_USER_ALREADY_LOGGED_IN):
+		p.loggedIn = true // the token did not look at this PIN: it is not kept, and one kept from an earlier login stays
 		return nil
 	case isErr(err, pkcs11.CKR_PIN_INCORRECT), isErr(err, pkcs11.CKR_PIN_LOCKED), isErr(err, pkcs11.CKR_PIN_LEN_RANGE):
 		p.refused = true
@@ -301,7 +335,7 @@ func (p *core) ensureSession() error {
 		p.note(err)
 		return unavailable(err)
 	}
-	found := false
+	var found []tokenSlot
 	for _, s := range slots {
 		info, err := p.m.GetTokenInfo(s)
 		if err != nil {
@@ -309,16 +343,16 @@ func (p *core) ensureSession() error {
 			continue
 		}
 		label, serial := strings.TrimSpace(info.Label), strings.TrimSpace(info.SerialNumber)
-		if (p.cfg.TokenSerial != "" && serial == p.cfg.TokenSerial) ||
-			(p.cfg.TokenSerial == "" && (p.cfg.TokenLabel == "" || label == p.cfg.TokenLabel || strings.HasPrefix(label, p.cfg.TokenLabel+" "))) {
-			p.slot, found = s, true
-			break
+		if (p.cfg.TokenSerial != "" && serial == p.cfg.TokenSerial) || (p.cfg.TokenSerial == "" && labelMatches(p.cfg.TokenLabel, label)) {
+			found = append(found, tokenSlot{s, label})
 		}
 	}
-	if !found {
+	if len(found) == 0 {
 		p.absent = true
 		return fmt.Errorf("%w: no matching token in the reader", ErrUnavailable)
 	}
+	found = narrow(found, p.cfg.TokenLabel)
+	p.slot, p.ambiguous = found[0].slot, len(found) > 1
 	sh, err := p.m.OpenSession(p.slot, pkcs11.CKF_SERIAL_SESSION)
 	if err != nil {
 		p.note(err)
@@ -326,6 +360,9 @@ func (p *core) ensureSession() error {
 	}
 	p.sh, p.open, p.absent, p.loggedIn = sh, true, false, false
 	p.epoch++
+	if p.ambiguous {
+		return nil // open for the public keys; a PIN is given only by an operator
+	}
 	if len(p.pin) > 0 && !p.refused {
 		return p.login(p.pin)
 	}
@@ -333,6 +370,36 @@ func (p *core) ensureSession() error {
 		return p.tryWaiting()
 	}
 	return nil
+}
+
+type tokenSlot struct {
+	slot  uint
+	label string
+}
+
+// labelMatches: no label asks for any token; a module may add the name of the PIN to the label ("name (UserPIN)").
+func labelMatches(want, got string) bool {
+	return want == "" || got == want || strings.HasPrefix(got, want+" ")
+}
+
+// narrow reduces several matches by the label where that is possible: the tokens of one serial (one card with two PINs) by the configured label, and an exact label before
+// a label with something added.
+func narrow(found []tokenSlot, label string) []tokenSlot {
+	if label == "" {
+		return found
+	}
+	for _, keep := range []func(string) bool{func(l string) bool { return labelMatches(label, l) }, func(l string) bool { return l == label }} {
+		var some []tokenSlot
+		for _, f := range found {
+			if keep(f.label) {
+				some = append(some, f)
+			}
+		}
+		if len(some) > 0 {
+			found = some
+		}
+	}
+	return found
 }
 
 func (p *PKCS11) find(label string, class uint) (pkcs11.ObjectHandle, error) {
@@ -430,7 +497,7 @@ func (p *PKCS11) Sign(label string, digest []byte) ([]byte, error) {
 		return nil, err
 	}
 	if !p.loggedIn {
-		return nil, ErrLocked
+		return nil, p.lockedError()
 	}
 	o, err := p.find(label, pkcs11.CKO_PRIVATE_KEY)
 	if err != nil {
@@ -461,7 +528,7 @@ func (p *PKCS11) Derive(label string, peer []byte) ([]byte, error) {
 		return nil, err
 	}
 	if !p.loggedIn {
-		return nil, ErrLocked
+		return nil, p.lockedError()
 	}
 	o, err := p.find(label, pkcs11.CKO_PRIVATE_KEY)
 	if err != nil {

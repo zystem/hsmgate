@@ -391,6 +391,9 @@ func (s *Server) Reload(cfg *config.Config) error {
 	if cfg.Listen != oc.Listen || cfg.AdminSocket != oc.AdminSocket || cfg.Audit.File != oc.Audit.File || cfg.Audit.Stdout != oc.Audit.Stdout || cfg.Audit.MaxSizeMB != oc.Audit.MaxSizeMB || cfg.Audit.MaxFiles != oc.Audit.MaxFiles || cfg.Audit.Sync != oc.Audit.Sync || cfg.Limits != oc.Limits || cfg.Transit.Mount != oc.Transit.Mount {
 		return fmt.Errorf("listen, admin_socket, audit.*, limits and transit.mount cannot change in a reload: restart")
 	}
+	if err := samePINFiles(oc, cfg); err != nil {
+		return err
+	}
 	if err := checkFIPS(cfg); err != nil {
 		return err
 	}
@@ -417,6 +420,12 @@ func (s *Server) Reload(cfg *config.Config) error {
 		waitRest := s.rest.Reload(cfg, gen.tokens, gen.pol, identifier(gen.auth), gen.rcreds)
 		waitFirst := waitOld
 		waitOld = func() { waitFirst(); waitRest() }
+	}
+	// a token that is gone tries no PIN that was waiting for it, also while its last requests finish
+	for _, t := range removed {
+		if w, ok := t.(interface{ StopWaiting() }); ok {
+			w.StopWaiting()
+		}
 	}
 	// tokens the new configuration no longer uses are logged out when the requests that began with the old generation are done
 	go func() {
@@ -481,6 +490,23 @@ func (s *Server) Serve(l net.Listener) error {
 	return s.HTTP.ServeTLS(l, "", "")
 }
 
+// samePINFiles refuses a reload that adds, removes or moves the pin_file of a token that stays. The PIN source belongs to the token as it was opened (it may be waiting
+// for the card), so a change that looked accepted would leave the old file in use.
+func samePINFiles(old, next *config.Config) error {
+	was := map[string]string{}
+	for _, t := range old.Tokens {
+		if t.Type == "pkcs11" {
+			was[t.Name] = t.PinFile
+		}
+	}
+	for _, t := range next.Tokens {
+		if f, ok := was[t.Name]; ok && t.Type == "pkcs11" && f != t.PinFile {
+			return fmt.Errorf("token %s: pin_file cannot change in a reload: restart", t.Name)
+		}
+	}
+	return nil
+}
+
 // waitingUnlocker is a token that can keep a PIN source until it is there (backend.PKCS11).
 type waitingUnlocker interface {
 	UnlockFrom(read func() ([]byte, error), done func(error)) (waiting bool, err error)
@@ -505,7 +531,7 @@ func unlockFromFile(u waitingUnlocker, name, path string) {
 	})
 	switch {
 	case waiting:
-		fmt.Fprintf(os.Stderr, "hsmgate: token %s is not there yet; its pin_file will be tried when it is: %v\n", name, err)
+		fmt.Fprintf(os.Stderr, "hsmgate: token %s: its pin_file waits and will be tried when the token can be used: %v\n", name, err)
 	case err != nil:
 		fmt.Fprintf(os.Stderr, "hsmgate: token %s stays locked: %v\n", name, err)
 	}

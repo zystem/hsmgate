@@ -86,11 +86,13 @@ Usage of hsmgate-setup:
   -names string
     	-auto: more names or addresses for the certificate of the service, comma separated
   -pin-file string
-    	-auto, card: the file with the PIN, mode 0400 (default: pin in the directory of the configuration)
+    	-auto, card: the file with the PIN, mode 0400 (default with -token-serial: pin in the directory of the configuration; otherwise none)
   -socket string
     	the admin socket of the running service (default: the one in the configuration)
   -token-label string
     	-auto, card: the label of the token
+  -token-serial string
+    	-auto, card: the serial number of the token (needed for a PIN file)
   -unit string
     	the systemd unit of the service (default "hsmgate")
   -user string

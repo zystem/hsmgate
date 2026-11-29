@@ -191,6 +191,15 @@ func TestCardAnswersNeedTheirFieldsAndThePlanSaysNoKeyIsMade(t *testing.T) {
 	a.Dir = "/etc/x"
 	a.Mode = ModeCard
 	a.Module, a.TokenLabel, a.CardKeyID = "/usr/lib/opensc-pkcs11.so", "cinim", "5ded83a1"
+	a.PinFile = "/etc/x/pin"
+	if err := a.Validate(); err == nil || !strings.Contains(err.Error(), "-token-serial") {
+		t.Fatalf("a PIN file with no serial: %v", err)
+	}
+	a.TokenSerial = "S1"
+	if err := a.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	a.TokenSerial, a.PinFile = "", "" // no PIN file: the label is enough
 	if err := a.Validate(); err != nil {
 		t.Fatal(err)
 	}
