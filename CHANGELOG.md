@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 — 2026-12-01
+
+`pin_file` is bound to one card, and the card may be plugged in after the start. **It breaks compatibility: a token with `pin_file` needs `token_serial`**, or the service does not start; add it before you upgrade ([upgrading.md](docs/upgrading.md)).
 
 - **A card that is not there at start is unlocked with its `pin_file` when it appears.** Before, it stayed `locked` until `hsmgate unlock` or a restart. The PIN is still tried once: when the card is first seen (looked for every 3 seconds), and never again after that answer.
 
