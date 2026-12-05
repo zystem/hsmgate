@@ -14,7 +14,7 @@ RUN CGO_ENABLED=1 GOFIPS140=${GOFIPS140} go build -buildmode=pie -trimpath -buil
 
 # the module of OpenSC and what it needs (the PC/SC client library is loaded by OpenSC with dlopen, so ldd does not show it), with the same paths, into /rootfs;
 # the core of glibc comes from the final image
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS libs
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS libs
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # (the versions of the packages are not pinned on purpose: the base is pinned by digest, the packages are the current security updates of it)
 # hadolint ignore=DL3008
