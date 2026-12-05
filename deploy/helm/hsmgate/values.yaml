@@ -6,7 +6,7 @@ image:
   tag: ""          # default: the appVersion of the chart
   digest: ""       # "sha256:..." pins the image and wins over the tag; get it from the release notes or `docker buildx imagetools inspect`
   pullPolicy: IfNotPresent
-imagePullSecrets: []   # a package on ghcr.io is private until its owner makes it public
+imagePullSecrets: []   # the published image is public and needs none; set it for a copy in a private registry
 
 # One replica: the rate counters and the audit file are those of a single process, and a soft token is one set of key files.
 replicaCount: 1
