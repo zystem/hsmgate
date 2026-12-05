@@ -277,6 +277,9 @@ func (s *Server) prepare(cfg *config.Config, old *generation) (gen *generation, 
 	return gen, removed, fresh, nil
 }
 
+// postQuantumGroups are the hybrid key exchanges (an elliptic curve and ML-KEM) that tls.require_post_quantum leaves.
+var postQuantumGroups = []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024}
+
 func loadTLS(cfg *config.Config) (*tls.Config, error) {
 	pool := x509.NewCertPool()
 	ca, err := os.ReadFile(cfg.TLS.ClientCA)
@@ -291,7 +294,11 @@ func loadTLS(cfg *config.Config) (*tls.Config, error) {
 	if cfg.CertOptional() { // a certificate that is shown is still verified; a connection without one is judged per request: the Transit face refuses it, the KMS-JSON face only for clients that may
 		auth = tls.VerifyClientCertIfGiven
 	}
-	return &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: auth, ClientCAs: pool, Certificates: []tls.Certificate{cert}, NextProtos: []string{"h2", "http/1.1"}}, nil
+	t := &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: auth, ClientCAs: pool, Certificates: []tls.Certificate{cert}, NextProtos: []string{"h2", "http/1.1"}}
+	if cfg.TLS.RequirePostQuantum {
+		t.CurvePreferences = postQuantumGroups // a filter of the library's list: the order stays the library's
+	}
+	return t, nil
 }
 
 // VerifyDistinct checks that, with a key-service face in use, no two keys of the configuration hold the same public key (and so the same private key) whatever their labels, ids or token

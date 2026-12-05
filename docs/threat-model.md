@@ -6,7 +6,7 @@ Rule one: **a compromised client can do exactly what its policy allows and no mo
 | Attacker | Can | Mitigation | Residual |
 |---|---|---|---|
 | Compromised client (stolen client key) | `wrap`/`unwrap` what its policy allows, at its rate limit | deny by default; per client+key ops, context rules, rate and size limits; audit of allowed and refused; revoke by config reload; short-lived certs | until revoked it can unwrap what policy lets it; limit bounds the speed of bulk decryption |
-| Network attacker | observe, replay, impersonate the server | TLS 1.3 with mandatory client cert; service terminates TLS itself, believes no header; server cert pinned by clients | TLS stack bugs |
+| Network attacker | observe, replay, impersonate the server | TLS 1.3 with mandatory client cert; service terminates TLS itself, believes no header; server cert pinned by clients; hybrid post-quantum key exchange when the client offers it, and only that with `tls.require_post_quantum` | TLS stack bugs; without that setting a classical client is taken, and its recorded traffic can be read by a later quantum computer; the certificates are ECDSA, so a quantum computer that exists could impersonate either side |
 | Unauthenticated peer | connect, probe | handshake fails before any handler; `/healthz` and `status` touch no card; no oracle for unauthenticated | handshake-level DoS |
 | Stolen token, no PIN | try PINs | card blocks after 3 tries; service tries the PIN once and stays `locked` after a refusal | physical attacks on the card |
 | Stolen PIN, no token | nothing | token is required for any private operation | — |

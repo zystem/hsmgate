@@ -153,7 +153,7 @@ func (f *Face) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Request-Id", rid)
 	w.Header().Set("x-amzn-RequestId", rid)
 	op := strings.TrimPrefix(r.Header.Get("X-Amz-Target"), targetStart)
-	ev := audit.Event{RequestID: rid, Face: face, Op: strings.ToLower(op)}
+	ev := audit.Event{TLSGroup: peer.TLSGroup(r), RequestID: rid, Face: face, Op: strings.ToLower(op)}
 	if !knownOp(op) { // the name is the peer's, and the line is written before anyone is known: a long or odd name must not reach the log
 		ev.Op = "unknown"
 	}

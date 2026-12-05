@@ -21,6 +21,7 @@ import (
 	"github.com/zystem/hsmgate/internal/config"
 	"github.com/zystem/hsmgate/internal/gate"
 	"github.com/zystem/hsmgate/internal/keyops"
+	"github.com/zystem/hsmgate/internal/peer"
 	"github.com/zystem/hsmgate/internal/policy"
 	"github.com/zystem/hsmgate/internal/scheme/ecies"
 )
@@ -122,7 +123,7 @@ func (f *Face) serve(w http.ResponseWriter, r *http.Request) {
 		// a token is never an authentication here; a client the policy knows gets a token that never expires, so that nothing tries to renew it.
 		// A certificate the policy does not know is refused here, so that such a client fails at its start and not at its first key.
 		if _, ok := f.Identify(r); !ok {
-			f.Audit.Write(audit.Event{RequestID: requestID(r), Face: face, Op: "token-lookup", Result: "unauthenticated"})
+			f.Audit.Write(audit.Event{TLSGroup: peer.TLSGroup(r), RequestID: requestID(r), Face: face, Op: "token-lookup", Result: "unauthenticated"})
 			fail(w, 403, "permission denied", false)
 			return
 		}
@@ -142,7 +143,7 @@ func (f *Face) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	op, name := parts[0], parts[1]
-	ev := audit.Event{RequestID: rid, Client: client, Face: face, Key: name, Op: op}
+	ev := audit.Event{TLSGroup: peer.TLSGroup(r), RequestID: rid, Client: client, Face: face, Key: name, Op: op}
 	// a refusal is written down as well as can be; it has nothing to withhold
 	done := func(status int, result string, msg string, retry bool) {
 		ev.Result = result

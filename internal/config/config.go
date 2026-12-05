@@ -114,6 +114,8 @@ type TLS struct {
 	Cert     string `yaml:"cert"`
 	Key      string `yaml:"key"`
 	ClientCA string `yaml:"client_ca"`
+	// RequirePostQuantum: only the hybrid post-quantum key exchanges are agreed to; a client without ML-KEM fails the handshake.
+	RequirePostQuantum bool `yaml:"require_post_quantum"`
 }
 
 // Token is one physical (or software) token. Type "soft" holds private keys in files: tests and development.
@@ -382,6 +384,9 @@ func (c *Config) Validate() error {
 	}
 	if c.RequireFIPS && !ecies.Approved(c.SealSuite) {
 		return fmt.Errorf("require_fips: seal_suite %s uses an algorithm that is not approved in a FIPS 140-3 module", c.SealSuite)
+	}
+	if c.TLS.RequirePostQuantum && c.InsecureLoopbackClient != "" {
+		return fmt.Errorf("tls.require_post_quantum: insecure_loopback_client serves plain HTTP, which has no key exchange to require")
 	}
 	if c.Debug.Pprof && c.AdminSocket == "" {
 		return fmt.Errorf("debug.pprof needs admin_socket (the profiles are served on it, not on the network)")

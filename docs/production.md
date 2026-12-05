@@ -33,6 +33,7 @@ A checklist, in the order that costs least to fix. Each line says what to do and
 
 ## 5. The network and the host
 
+- [ ] **The key exchange of your clients** is known (`tls_group` in the audit). If all of them offer ML-KEM, set `tls.require_post_quantum: true` ([configuration.md](configuration.md)).
 - [ ] **`listen` is the address you mean**, and a firewall or a NetworkPolicy lets only the clients reach the port. The service answers only a valid client certificate anyway, but a smaller surface is cheaper than a clever one.
 - [ ] **A dedicated user, the systemd unit as shipped** (`NoNewPrivileges`, `ProtectSystem=strict`, a private `/tmp`: [deploy/hsmgate.service](../deploy/hsmgate.service)), secret files 0400. In Docker the owner of a secret file must be the user of the container.
 - [ ] **The admin socket** (unlock, status, metrics) is mode 0600 and not on a network. Whoever holds it can unlock the token.

@@ -13,12 +13,15 @@ The smallest working file is the one `hsmgate dev -dir DIR` writes (`DIR/hsmgate
 | `listen` | **none: set it** (empty means a random port on every interface) | `host:port` to listen on, for example `0.0.0.0:8443`, or `127.0.0.1:8443` for the same machine only |
 | `tls.cert`, `tls.key` | **required** | the certificate of the service and its key (TLS 1.3 is the only version offered). The names a client connects to must be in the certificate |
 | `tls.client_ca` | **required** | the CA that signed the certificates of the clients: only those get past the handshake. `hsmgate ca setup` makes all three |
+| `tls.require_post_quantum` | `false` | agree only to the hybrid key exchanges `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`: **a client without ML-KEM can then not connect at all** (OpenSSL before 3.5, and with it `curl` built on it; see below). A reload applies it to new connections: connections already open keep their key exchange until they close (restart to end them). Refused together with `insecure_loopback_client` |
 | `admin_socket` | none: no admin door | a unix socket (mode 0600, a short path: unix sockets allow about 108 bytes) for `hsmgate unlock` and `/status`. Needed for `metrics` and `debug.pprof` |
 | `audit.file` | none: **the audit goes to standard output** (the journal, under systemd) | the audit log, one JSON line per call (a file is opened for append, mode 0640). A call is answered only after its line is written: if the log cannot be written the service answers 503 ([troubleshooting.md](troubleshooting.md), "audit log unavailable") |
 | `transit.mount` | `transit` | the mount in the paths of the Transit API: `/v1/<mount>/encrypt/<key>` |
 | `seal_suite` | `ecies2` (HKDF-SHA-256, AES-256-GCM) | what new ciphertexts are written with: `ecies2`, `ecies3` (SHA-512), `ecies4` (XChaCha20-Poly1305; not FIPS-approved). Every suite is always read, so a change leaves what exists openable ([key-management.md](key-management.md)) |
 | `require_fips` | `false` | refuse to start unless the Go crypto module runs in FIPS 140-3 mode ([compliance.md](compliance.md)); it says nothing about the token |
 | `insecure_loopback_client` | none | plain HTTP on a loopback address as this client: **tests only** (then `tls` is not needed) |
+
+**Before you set `tls.require_post_quantum`:** read the `tls_group` of the audit lines ([audit-log.md](audit-log.md)) for long enough to have seen every client, and move the classical ones to a TLS library with ML-KEM. Without the setting hsmgate takes the hybrid exchange when the client offers it and a classical one otherwise. The setting protects what goes over the connection against being recorded now and read later. It does **not** change the certificates: the CA, the service and the clients still sign with ECDSA P-256. Do not combine it with `GODEBUG=tlsmlkem=0`, which switches the hybrid exchanges off and leaves nothing to agree to. In the Helm chart: `config.extra.tls.require_post_quantum: true`, with an image that knows the setting.
 
 ### Limits (restart)
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **`tls_group` in the audit log**: each line of a call names the TLS key exchange of its connection, so that clients without a post-quantum one can be found ([docs/audit-log.md](docs/audit-log.md)). A reader of the log that refuses unknown fields must learn this one.
+- **`tls.require_post_quantum`** (default `false`): only the hybrid key exchanges with ML-KEM are agreed to; a client without ML-KEM cannot connect ([docs/configuration.md](docs/configuration.md)).
+
 ## 0.11.0 — 2026-12-01
 
 `pin_file` is bound to one card, and the card may be plugged in after the start. **It breaks compatibility: a token with `pin_file` needs `token_serial`**, or the service does not start; add it before you upgrade ([upgrading.md](docs/upgrading.md)).

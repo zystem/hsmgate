@@ -15,7 +15,8 @@ type Event struct {
 	Face      string    `json:"face"`
 	Key       string    `json:"key,omitempty"`
 	Op        string    `json:"op"`
-	Context   string    `json:"context,omitempty"` // public by rule; JSON escaping keeps a hostile value on its line
+	Context   string    `json:"context,omitempty"`   // public by rule; JSON escaping keeps a hostile value on its line
+	TLSGroup  string    `json:"tls_group,omitempty"` // the key exchange of the connection the call came on; empty without TLS
 	Result    string    `json:"result"`
 }
 
