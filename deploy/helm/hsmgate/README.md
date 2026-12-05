@@ -4,10 +4,10 @@ Runs hsmgate with a **software token** (the private keys are files in a Secret):
 
 ## Install
 
-The chart is an OCI artifact on ghcr.io, signed like the image ([verifying-releases.md](../../../docs/verifying-releases.md)). A package on ghcr.io is private until its owner makes it public.
+The chart is an OCI artifact on ghcr.io, signed like the image ([verifying-releases.md](../../../docs/verifying-releases.md)). It is public, and so is the image: no registry login is needed (checked 2026-12-05 for chart 0.11.0 and image v0.11.0).
 
 ```bash
-helm install hsmgate oci://ghcr.io/zystem/charts/hsmgate --version 0.7.0 \
+helm install hsmgate oci://ghcr.io/zystem/charts/hsmgate --version 0.11.0 \
   --namespace hsmgate --create-namespace \
   -f my-values.yaml
 ```

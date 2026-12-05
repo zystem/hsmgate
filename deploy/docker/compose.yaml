@@ -2,8 +2,7 @@
 # Put hsmgate.yaml, server.pem, server.key and clients-ca.pem in ./config (see ../hsmgate.example.yaml) with the paths /etc/hsmgate/... in it.
 services:
   hsmgate:
-    # a package that CI pushes to ghcr.io is PRIVATE until its owner makes it public (GitHub: Packages -> hsmgate -> Package settings -> Change visibility).
-    # Until then: `docker login ghcr.io` with a token that has read:packages, or build locally with the `build:` line below instead of `image:`.
+    # the published image is public: it is pulled without a registry login (checked 2026-12-05). To build locally instead, use the `build:` line below in place of `image:`.
     image: ghcr.io/zystem/hsmgate:v0.11.0@sha256:428d8abc229cf3e6ef39a2776c8c2b74fa86039a19f4872e972923e92841fa6c   # pinned by digest; Dependabot bumps it. Or: build: {context: ../.., args: {VERSION: dev}}
     restart: unless-stopped
     # root inside the container, with every capability dropped and a read-only root file system: Debian's pcscd asks polkit, which lets only a local
