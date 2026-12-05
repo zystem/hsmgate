@@ -7,9 +7,9 @@ Where it goes: `audit.file` of the configuration (opened for append; a file the 
 ## A line
 
 ```json
-{"time":"2026-11-10T23:43:02.434Z","request_id":"adf8b199e374452c","client":"demo","face":"transit","key":"demo-ctx","op":"encrypt","context":"demo/a","result":"ok"}
-{"time":"2026-11-10T23:43:02.458Z","request_id":"c9f71c4ea4629906","client":"demo","face":"transit","key":"demo-ctx","op":"encrypt","result":"bad_context"}
-{"time":"2026-11-10T23:43:02.479Z","request_id":"ac7cb16c8f4866ac","client":"demo","face":"transit","key":"nokey","op":"encrypt","result":"forbidden"}
+{"time":"2026-12-05T14:02:19.100785456Z","request_id":"038fc5e30af112af","client":"demo","face":"transit","key":"demo-ctx","op":"encrypt","context":"demo/a","tls_group":"X25519MLKEM768","result":"ok"}
+{"time":"2026-12-05T14:02:19.109139615Z","request_id":"c5c3aac7fcdf0522","client":"demo","face":"transit","key":"demo-ctx","op":"encrypt","tls_group":"X25519MLKEM768","result":"bad_context"}
+{"time":"2026-12-05T14:02:19.11722921Z","request_id":"8e4e5114826f63f7","client":"demo","face":"transit","key":"nokey","op":"encrypt","tls_group":"X25519MLKEM768","result":"forbidden"}
 ```
 
 (These are lines from `hsmgate dev`: a context inside the key's `allow:`, one outside it, and a key that does not exist for this client.)
@@ -23,6 +23,7 @@ Where it goes: `audit.file` of the configuration (opened for append; a file the 
 | `key` | the key asked for (the token name for `admin`); absent for a call that names none |
 | `op` | what was asked: `encrypt`, `decrypt`, `rewrap`, `keys` (key information), `sign`, `verify`, `derive`, ... on the other faces; `token-lookup` (a client library asking about its token); `unlock`; `audit-probe` |
 | `context` | the context of the call, **public by rule** (never put a secret in a context). Written when the call was allowed or refused by the client's `contexts:` (`forbidden_context`); absent when the key's own rules refused it (`bad_context`), and for a `fixed` key |
+| `tls_group` | the key exchange of the connection the call came on. `X25519MLKEM768`, `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` are hybrid post-quantum ones; `X25519`, `CurveP256`, `CurveP384`, `CurveP521` are **classical**: what went over that connection can be read later by whoever recorded it and has a large quantum computer. Absent without TLS (`insecure_loopback_client`) and for `admin`; absent on an `audit-probe` line |
 | `result` | what was decided: the words below |
 
 What is **not** here: a TLS handshake that failed (no certificate, an unknown CA, TLS 1.2): the service writes that to its own log (standard error), with the address, because there is no client to name ([troubleshooting.md](troubleshooting.md)).
@@ -63,6 +64,8 @@ jq -r '[.client,.result]|@tsv' audit.log | sort | uniq -c | sort -rn
 jq -c 'select(.request_id=="my-trace-1")' audit.log
 # who opened (decrypted) secrets of a context, and when
 jq -c 'select(.op=="decrypt" and (.context//"")|startswith("k8s/shop/"))' audit.log
+# which clients still use a classical key exchange (before tls.require_post_quantum)
+jq -r 'select(.tls_group and (.tls_group|test("MLKEM")|not)) | [.client,.face,.tls_group]|@tsv' audit.log | sort | uniq -c
 # unlock attempts on the card
 jq -c 'select(.op=="unlock")' audit.log
 ```

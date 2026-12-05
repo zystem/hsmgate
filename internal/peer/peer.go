@@ -23,6 +23,14 @@ func Addr(r *http.Request) netip.Addr {
 	return a.Unmap().WithZone("") // a zone (fe80::1%eth0) would make a prefix never contain the address
 }
 
+// TLSGroup names the key exchange of the connection of a request (X25519MLKEM768, X25519, CurveP256 ...); empty when there is no TLS.
+func TLSGroup(r *http.Request) string {
+	if r.TLS == nil || r.TLS.CurveID == 0 {
+		return ""
+	}
+	return r.TLS.CurveID.String()
+}
+
 // Allowed reports whether the address is within one of the prefixes.
 func Allowed(from []netip.Prefix, a netip.Addr) bool {
 	for _, p := range from {

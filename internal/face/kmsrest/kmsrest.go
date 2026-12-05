@@ -223,7 +223,7 @@ func (f *Face) bind(l login, s *snap, id string) (Cred, string) {
 // token trades a client secret, or an assertion signed with the private key of a certificate, for an access token (the grant client_credentials). It is the exchange that the
 // credential classes of the client libraries make before their first call, and that the clients of go.step.sm/crypto/kms/azurekms make through them.
 func (f *Face) token(w http.ResponseWriter, r *http.Request, s *snap, rid string) {
-	ev := audit.Event{RequestID: rid, Face: face, Op: "token"}
+	ev := audit.Event{TLSGroup: peer.TLSGroup(r), RequestID: rid, Face: face, Op: "token"}
 	refuse := func(status int, code, desc, result string) {
 		ev.Result = result
 		f.Audit.Write(ev)
@@ -439,7 +439,7 @@ func init() {
 
 func (f *Face) call(w http.ResponseWriter, r *http.Request, s *snap, rid string) {
 	name, verStr, rt := routeOf(r)
-	ev := audit.Event{RequestID: rid, Face: face, Op: "unknown"}
+	ev := audit.Event{TLSGroup: peer.TLSGroup(r), RequestID: rid, Face: face, Op: "unknown"}
 	if rt != nil {
 		ev.Op = rt.op
 	}

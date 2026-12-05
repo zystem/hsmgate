@@ -206,7 +206,7 @@ func (f *Face) bind(l login, r *http.Request, s *snap, issuer string) (Cred, str
 // token trades a signed assertion (a JWT of the service account, grant type jwt-bearer) for an access token. For the clients of go.step.sm/crypto/kms/cloudkms this is the exchange that
 // the Google client library makes with the token_uri of the service account file before its first call.
 func (f *Face) token(w http.ResponseWriter, r *http.Request, s *snap, rid string) {
-	ev := audit.Event{RequestID: rid, Face: face, Op: "token"}
+	ev := audit.Event{TLSGroup: peer.TLSGroup(r), RequestID: rid, Face: face, Op: "token"}
 	refuse := func(status int, code, desc, result string) {
 		ev.Result = result
 		f.Audit.Write(ev)
@@ -333,7 +333,7 @@ func bearer(r *http.Request) (string, bool) {
 func (f *Face) call(w http.ResponseWriter, r *http.Request, s *snap, rid string) {
 	method := strings.TrimPrefix(r.URL.Path, servicePath)
 	h, known := handlers[method]
-	ev := audit.Event{RequestID: rid, Face: face, Op: strings.ToLower(method)}
+	ev := audit.Event{TLSGroup: peer.TLSGroup(r), RequestID: rid, Face: face, Op: strings.ToLower(method)}
 	if !known {
 		ev.Op = "unknown"
 	}
