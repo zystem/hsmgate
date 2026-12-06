@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 — 2026-12-07
+
+A new setting that refuses clients without a post-quantum key exchange, and the audit says which key exchange each call used. **No setting changes are needed to upgrade**: `tls.require_post_quantum` is off by default ([upgrading.md](docs/upgrading.md)). Two design proposals are added ([ML-DSA-65 signatures](docs/design-ml-dsa.md), [sealing that withstands a quantum computer](docs/design-pq-sealing.md)); nothing of them is implemented.
 
 - **`tls_group` in the audit log**: each line of a call names the TLS key exchange of its connection, so that clients without a post-quantum one can be found ([docs/audit-log.md](docs/audit-log.md)). A reader of the log that refuses unknown fields must learn this one.
 - **`tls.require_post_quantum`** (default `false`): only the hybrid key exchanges with ML-KEM are agreed to; a client without ML-KEM cannot connect ([docs/configuration.md](docs/configuration.md)).

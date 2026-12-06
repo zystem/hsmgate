@@ -4,6 +4,13 @@ The latest release is supported, and the previous minor release for 30 days ([SE
 
 General steps: read the notes; run `hsmgate check -config …` with the new binary (it needs no PIN); replace the binary or the image (pin the digest); restart; `hsmgate unlock`; look at the audit log. A configuration that the new version refuses is refused at the start, not at the first request. SIGHUP reloads the configuration without a restart for what a reload may change (not the listener, the admin socket, the audit file, the limits, the enabled faces).
 
+## 0.11.0 to 0.12.0
+
+No setting has to change; `hsmgate check` with the new binary tells whether your file still loads.
+
+- **A new field in every audit line of a call, `tls_group`** (the key exchange of the connection, for example `X25519MLKEM768`; absent without TLS). A reader of the log that refuses unknown fields must learn it first ([audit-log.md](audit-log.md)).
+- **New setting `tls.require_post_quantum`** (default `false`, reload for new connections). Do not turn it on before the audit shows that every client agrees on a hybrid group: look for lines whose `tls_group` has no `MLKEM` ([configuration.md](configuration.md)). Clients with OpenSSL 3.0 (and curl 8.5) offer none and are refused.
+
 ## 0.10.2 to 0.11.0
 
 - **A reload refuses a change of `pin_file`** of a token that stays (it was accepted and did nothing): restart.
