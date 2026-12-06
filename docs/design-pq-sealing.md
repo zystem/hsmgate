@@ -113,7 +113,7 @@ Later: the same bytes as a data object on the card, read under the PIN, so that 
 | MAC keys (`generate_verify_mac`) | derived from an ECDH with a public point ([specs/kms-json.md](specs/kms-json.md)): whoever computes the private key computes the MAC key. Mixing the second secret into the derivation would mend it, as a new key; no ready specification was looked for |
 | `DeriveSharedSecret` | the client builds on the classical secret |
 | Signatures, certificates, the CA | forging needs the quantum computer to exist at the time of use ([design-ml-dsa.md](design-ml-dsa.md)) |
-| TLS | the service of today agrees on `X25519MLKEM768` with a client that offers it, and **also** accepts a client with `X25519` or P-256 only (tried with `hsmgate dev`, 2026-12-05). The plaintext of a data key travels in this channel: the audit says what each connection agreed (`tls_group`) and `tls.require_post_quantum` refuses the rest (not released yet). The certificates stay ECDSA |
+| TLS | the service of today agrees on `X25519MLKEM768` with a client that offers it, and **also** accepts a client with `X25519` or P-256 only (tried with `hsmgate dev`, 2026-12-05). The plaintext of a data key travels in this channel: the audit says what each connection agreed (`tls_group`) and `tls.require_post_quantum` refuses the rest (released in 0.12.0). The certificates stay ECDSA |
 
 ## In the code
 
@@ -129,7 +129,7 @@ Later: the same bytes as a data object on the card, read under the PIN, so that 
 
 ## Order of work
 
-1. TLS: the audit field and the setting that requires the hybrid group (written 2026-12-05, not released yet).
+1. TLS: the audit field and the setting that requires the hybrid group (written 2026-12-05, released in 0.12.0).
 2. `ecies5` (A): format, vectors, per-key `seal_suite`, `pq_secret`, the refusals, `rewrap` from `ecies2`, the size limits.
 3. The pages: [specs/ecies2.md](specs/ecies2.md) (or a page beside it), [configuration.md](configuration.md), [key-management.md](key-management.md), [production.md](production.md) (backup of the secret), [threat-model.md](threat-model.md), [troubleshooting.md](troubleshooting.md), the changelog.
 4. The secret on the card.
