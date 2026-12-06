@@ -8,7 +8,7 @@ General steps: read the notes; run `hsmgate check -config …` with the new bina
 
 No setting has to change; `hsmgate check` with the new binary tells whether your file still loads.
 
-- **A new field in every audit line of a call, `tls_group`** (the key exchange of the connection, for example `X25519MLKEM768`; absent without TLS). A reader of the log that refuses unknown fields must learn it first ([audit-log.md](audit-log.md)).
+- **A new field in every audit line of a call, `tls_group`** (the key exchange of the connection, for example `X25519MLKEM768`; absent without TLS). A reader of the log that refuses unknown fields must learn it first ([audit-log.md](audit-log.md)). The field stands before `result`, so a pattern that expects `"op":"x","result":"ok"` side by side no longer matches: read the lines as JSON.
 - **New setting `tls.require_post_quantum`** (default `false`, reload for new connections). Do not turn it on before the audit shows that every client agrees on a hybrid group: look for lines whose `tls_group` has no `MLKEM` ([configuration.md](configuration.md)). Clients with OpenSSL 3.0 (and curl 8.5) offer none and are refused.
 
 ## 0.10.2 to 0.11.0
