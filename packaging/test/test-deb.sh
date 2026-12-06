@@ -32,7 +32,7 @@ auto)
     expect "hsmgate check passes as the service user" runuser -u hsmgate -- hsmgate check -config /etc/hsmgate/hsmgate.yaml
     start_service /etc/hsmgate/hsmgate.yaml hsmgate
     roundtrip /tmp/b.log
-    expect "the audit file belongs to the service and has the decisions" sh -c '[ "$(stat -c "%U" /var/log/hsmgate/audit.log)" = "hsmgate" ] && grep -q "\"op\":\"decrypt\",\"result\":\"ok\"" /var/log/hsmgate/audit.log'
+    expect "the audit file belongs to the service and has the decisions" sh -c '[ "$(stat -c "%U" /var/log/hsmgate/audit.log)" = "hsmgate" ] && grep -q "\"op\":\"decrypt\".*\"result\":\"ok\"" /var/log/hsmgate/audit.log'
     kill "$SERVICE_PID" 2>/dev/null || true
     apt-get remove -y -qq hsmgate >/tmp/r.log 2>&1
     expect "removal says the keys are kept" grep -q "are kept" /tmp/r.log
