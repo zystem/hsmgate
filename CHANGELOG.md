@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **`hsmgate check` no longer sends the PIN of a `pin_file` to the card.** Its help said that it needs no PIN, but it logged in with the file like the service, so a wrong PIN in the file cost one of the card's tries at each run (a SmartCard-HSM blocks after three). Now it reads the file to say whether it can be read (`token NAME: its pin_file can be read; the PIN was not tried`, or a warning why the token would stay locked) and the card shows `locked`; the public keys and fingerprints are read without a login, as before. Tried on 2026-12-07 with SoftHSM2 in `tools/softhsm-test.sh` (which fails with the code before this change: the token was `ready`), and on a SmartCard-HSM with its `pin_file` while the service ran: the card was `locked` with the same fingerprint, where 0.12.0 shows it `ready`. A wrong PIN in the file was not tried on the card.
+
 ## 0.12.0 — 2026-12-07
 
 A new setting that refuses clients without a post-quantum key exchange, and the audit says which key exchange each call used. **No setting changes are needed to upgrade**: `tls.require_post_quantum` is off by default ([upgrading.md](docs/upgrading.md)). Two design proposals are added ([ML-DSA-65 signatures](docs/design-ml-dsa.md), [sealing that withstands a quantum computer](docs/design-pq-sealing.md)); nothing of them is implemented.

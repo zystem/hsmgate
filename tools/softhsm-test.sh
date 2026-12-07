@@ -41,3 +41,28 @@ for mode in token sealed; do
   openssl verify -CAfile "$T/out-$mode/ca.pem" -purpose sslclient "$T/out-$mode/demo.pem"
 done
 echo "built-in CA on SoftHSM2: ok"
+
+# hsmgate check sends no PIN: with the right PIN in pin_file the token stays locked, and the public key is still read (up to 0.12.0 check logged in with it)
+chmod 600 "$T/pin"   # the service reads a pin_file only when the group and others cannot
+SERIAL="$(pkcs11-tool --module "$MODULE" -L | awk -v l=hsmgate-test '/token label/ {lab=$NF} /serial num/ && lab==l {print $NF; exit}')"
+test -n "$SERIAL"
+cat > "$T/check.yaml" <<YAML
+tokens:
+  - name: card
+    type: pkcs11
+    module: $MODULE
+    token_label: hsmgate-test
+    token_serial: "$SERIAL"
+    pin_file: $T/pin
+    keys: {master: "01"}
+keys:
+  k: {aad: {mode: fixed}, versions: [{token: card, label: master}]}
+clients: []
+insecure_loopback_client: demo
+listen: 127.0.0.1:18443
+YAML
+"$T/hsmgate" check -config "$T/check.yaml" >"$T/check.out" 2>"$T/check.err" || { cat "$T/check.out" "$T/check.err"; echo "hsmgate check failed"; exit 1; }
+cat "$T/check.out" "$T/check.err"
+grep -q 'key k v1 primary token=card state=locked fingerprint=[0-9a-f]\{64\}' "$T/check.out"
+grep -q 'token card: its pin_file can be read; the PIN was not tried' "$T/check.err"
+echo "check without a PIN on SoftHSM2: ok"
