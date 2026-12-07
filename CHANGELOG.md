@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.12.1 — 2026-12-08
+
+One fix: `hsmgate check` no longer tries the PIN of a `pin_file` on the card. No setting changes ([upgrading.md](docs/upgrading.md)).
 
 ### Fixed
 - **`hsmgate check` no longer sends the PIN of a `pin_file` to the card.** Its help said that it needs no PIN, but it logged in with the file like the service, so a wrong PIN in the file cost one of the card's tries at each run (a SmartCard-HSM blocks after three). Now it reads the file to say whether it can be read (`token NAME: its pin_file can be read; the PIN was not tried`, or a warning why the token would stay locked) and the card shows `locked`; the public keys and fingerprints are read without a login, as before. Tried on 2026-12-07 with SoftHSM2 in `tools/softhsm-test.sh` (which fails with the code before this change: the token was `ready`), and on a SmartCard-HSM with its `pin_file` while the service ran: the card was `locked` with the same fingerprint, where 0.12.0 shows it `ready`. A wrong PIN in the file was not tried on the card.
