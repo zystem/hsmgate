@@ -45,7 +45,7 @@ Documentation: https://github.com/zystem/hsmgate#readme`
 // commandHelp is the line under "usage:" of serve, check and unlock.
 var commandHelp = map[string]string{
 	"serve":  "Runs the service until SIGINT or SIGTERM (then the tokens are logged out). SIGHUP reloads the configuration, the policy and the certificates.",
-	"check":  "Loads the configuration, opens the tokens and prints every key version with its holders, their state and the fingerprint of the public key. Starts nothing and needs no PIN. Exit status 0 means the configuration is good.",
+	"check":  "Loads the configuration, opens the tokens and prints every key version with its holders, their state and the fingerprint of the public key. Starts nothing and needs no PIN: a pin_file is read, never sent, so a card shows locked. Exit status 0 means the configuration is good.",
 	"unlock": "Hands the PIN of a card to the running service over its admin socket (admin_socket of the configuration). The PIN is read from the terminal without echo, or from standard input with -pin-stdin; it is never an argument and stays in memory only.",
 }
 
@@ -116,7 +116,11 @@ func main() {
 		}
 		return
 	}
-	s, err := server.New(cfg, nil)
+	newServer := server.New
+	if os.Args[1] == "check" {
+		newServer = server.NewCheck // a pin_file is not sent: a wrong PIN would cost a try of the card
+	}
+	s, err := newServer(cfg, nil)
 	if err != nil {
 		die(err)
 	}

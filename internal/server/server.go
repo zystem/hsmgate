@@ -64,10 +64,22 @@ type Server struct {
 
 	mu  sync.RWMutex
 	gen *generation
+
+	// checkOnly: built for `hsmgate check`. A pin_file is read to see that it can be, and never sent: a wrong PIN would cost a try of the card.
+	checkOnly bool
 }
 
 // New builds the service from a checked configuration; auditOut nil means the file of the configuration, or standard output.
 func New(cfg *config.Config, auditOut io.Writer) (*Server, error) {
+	return build(cfg, auditOut, false)
+}
+
+// NewCheck builds the service for `hsmgate check`: as New, but no token is given a PIN, so a card with a pin_file stays locked (its public keys are read without a login).
+func NewCheck(cfg *config.Config, auditOut io.Writer) (*Server, error) {
+	return build(cfg, auditOut, true)
+}
+
+func build(cfg *config.Config, auditOut io.Writer, checkOnly bool) (*Server, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -78,7 +90,7 @@ func New(cfg *config.Config, auditOut io.Writer) (*Server, error) {
 	if err := checkFIPS(cfg); err != nil {
 		return nil, err
 	}
-	s := &Server{audit: audit.New(auditOut), auditFile: auditFile}
+	s := &Server{audit: audit.New(auditOut), auditFile: auditFile, checkOnly: checkOnly}
 	gen, _, fresh, err := s.prepare(cfg, nil)
 	if err != nil {
 		closeTokens(fresh)
@@ -223,7 +235,11 @@ func (s *Server) prepare(cfg *config.Config, old *generation) (gen *generation, 
 			}
 			fresh[t.Name] = p
 			tokens[t.Name] = p
-			if t.PinFile != "" {
+			switch {
+			case t.PinFile == "":
+			case s.checkOnly:
+				checkPINFile(os.Stderr, t.Name, t.PinFile)
+			default:
 				unlockFromFile(p, t.Name, t.PinFile)
 			}
 		}
@@ -542,6 +558,18 @@ func unlockFromFile(u waitingUnlocker, name, path string) {
 	case err != nil:
 		fmt.Fprintf(os.Stderr, "hsmgate: token %s stays locked: %v\n", name, err)
 	}
+}
+
+// checkPINFile says whether a pin_file can be read, as the service would read it, without sending the PIN anywhere. The service would start with such a token locked, so it
+// is a warning, not a refusal.
+func checkPINFile(w io.Writer, name, path string) {
+	pin, err := readPIN(path)
+	if err != nil {
+		fmt.Fprintf(w, "hsmgate: warning: token %s would stay locked: %v\n", name, err)
+		return
+	}
+	clear(pin)
+	fmt.Fprintf(w, "hsmgate: token %s: its pin_file can be read; the PIN was not tried\n", name)
 }
 
 // readPIN reads a PIN file; the line end is not a part of the PIN. The caller clears what it gets.

@@ -59,7 +59,7 @@ Runs the service until SIGINT or SIGTERM (then the tokens are logged out). SIGHU
 ```text
 usage: hsmgate check -config hsmgate.yaml
 
-Loads the configuration, opens the tokens and prints every key version with its holders, their state and the fingerprint of the public key. Starts nothing and needs no PIN. Exit status 0 means the configuration is good.
+Loads the configuration, opens the tokens and prints every key version with its holders, their state and the fingerprint of the public key. Starts nothing and needs no PIN: a pin_file is read, never sent, so a card shows locked. Exit status 0 means the configuration is good.
 
   -config string
     	configuration file (default "hsmgate.yaml")
