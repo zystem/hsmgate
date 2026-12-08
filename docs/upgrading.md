@@ -4,6 +4,12 @@ The latest release is supported, and the previous minor release for 30 days ([SE
 
 General steps: read the notes; run `hsmgate check -config …` with the new binary (it needs no PIN); replace the binary or the image (pin the digest); restart; `hsmgate unlock`; look at the audit log. A configuration that the new version refuses is refused at the start, not at the first request. SIGHUP reloads the configuration without a restart for what a reload may change (not the listener, the admin socket, the audit file, the limits, the enabled faces).
 
+## 0.12.0 to 0.12.1
+
+No setting changes.
+
+- **`hsmgate check` shows a card with a `pin_file` as `locked`**: it reads the file and no longer sends the PIN (a wrong one cost a try of the card). A script that took `state=ready` from `check` as the sign of a good PIN must ask the running service instead, on its admin socket: `curl -s --unix-socket /run/hsmgate/admin.sock http://localhost/status` prints `{"card":"ready","soft":"ready"}` (run on 2026-12-08 on 0.12.0). A file that cannot be read is a warning on standard error.
+
 ## 0.11.0 to 0.12.0
 
 No setting has to change; `hsmgate check` with the new binary tells whether your file still loads.

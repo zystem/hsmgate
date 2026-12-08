@@ -3,8 +3,8 @@
   "@id": "https://github.com/zystem/hsmgate/blob/main/vex/hsmgate.openvex.json",
   "author": "zystem (the maintainer of hsmgate)",
   "role": "Maintainer",
-  "timestamp": "2026-12-07T12:00:00Z",
-  "version": 19,
+  "timestamp": "2026-12-08T12:00:00Z",
+  "version": 20,
   "statements": [
     {
       "vulnerability": {
@@ -125,6 +125,12 @@
         },
         {
           "@id": "pkg:oci/hsmgate?repository_url=ghcr.io/zystem/hsmgate&tag=v0.12.0-fips"
+        },
+        {
+          "@id": "pkg:oci/hsmgate?repository_url=ghcr.io/zystem/hsmgate&tag=v0.12.1"
+        },
+        {
+          "@id": "pkg:oci/hsmgate?repository_url=ghcr.io/zystem/hsmgate&tag=v0.12.1-fips"
         }
       ],
       "status": "fixed",
@@ -251,6 +257,12 @@
         },
         {
           "@id": "pkg:oci/hsmgate?repository_url=ghcr.io/zystem/hsmgate&tag=v0.12.0-fips"
+        },
+        {
+          "@id": "pkg:oci/hsmgate?repository_url=ghcr.io/zystem/hsmgate&tag=v0.12.1"
+        },
+        {
+          "@id": "pkg:oci/hsmgate?repository_url=ghcr.io/zystem/hsmgate&tag=v0.12.1-fips"
         }
       ],
       "status": "fixed",
