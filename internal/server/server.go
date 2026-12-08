@@ -90,7 +90,7 @@ func build(cfg *config.Config, auditOut io.Writer, checkOnly bool) (*Server, err
 	if err := checkFIPS(cfg); err != nil {
 		return nil, err
 	}
-	s := &Server{audit: audit.New(auditOut), auditFile: auditFile, checkOnly: checkOnly}
+	s := &Server{audit: newAuditLog(cfg, auditOut, os.Stderr), auditFile: auditFile, checkOnly: checkOnly}
 	gen, _, fresh, err := s.prepare(cfg, nil)
 	if err != nil {
 		closeTokens(fresh)
@@ -411,7 +411,7 @@ func (s *Server) Reload(cfg *config.Config) error {
 	if cfg.Debug.Pprof != oc.Debug.Pprof || cfg.Metrics.Enabled != oc.Metrics.Enabled || cfg.Metrics.Detail != oc.Metrics.Detail {
 		return fmt.Errorf("debug.pprof, metrics.enabled and metrics.detail cannot change in a reload: restart")
 	}
-	if cfg.Listen != oc.Listen || cfg.AdminSocket != oc.AdminSocket || cfg.Audit.File != oc.Audit.File || cfg.Audit.Stdout != oc.Audit.Stdout || cfg.Audit.MaxSizeMB != oc.Audit.MaxSizeMB || cfg.Audit.MaxFiles != oc.Audit.MaxFiles || cfg.Audit.Sync != oc.Audit.Sync || cfg.Limits != oc.Limits || cfg.Transit.Mount != oc.Transit.Mount {
+	if cfg.Listen != oc.Listen || cfg.AdminSocket != oc.AdminSocket || cfg.Audit.File != oc.Audit.File || cfg.Audit.Stdout != oc.Audit.Stdout || cfg.Audit.MaxSizeMB != oc.Audit.MaxSizeMB || cfg.Audit.MaxFiles != oc.Audit.MaxFiles || cfg.Audit.Sync != oc.Audit.Sync || cfg.Audit.WriteTimeoutSeconds != oc.Audit.WriteTimeoutSeconds || cfg.Limits != oc.Limits || cfg.Transit.Mount != oc.Transit.Mount {
 		return fmt.Errorf("listen, admin_socket, audit.*, limits and transit.mount cannot change in a reload: restart")
 	}
 	if err := samePINFiles(oc, cfg); err != nil {
@@ -616,6 +616,20 @@ func openAudit(cfg *config.Config, out, stdout io.Writer) (*audit.File, io.Write
 		return f, io.MultiWriter(f, stdout), nil
 	}
 	return f, f, nil
+}
+
+// newAuditLog makes the audit log over out with the time limit of the configuration; a line that timed out and was written later (or failed) is told on warn.
+func newAuditLog(cfg *config.Config, out, warn io.Writer) *audit.Log {
+	l := audit.New(out)
+	l.SetWriteTimeout(time.Duration(cfg.Audit.WriteTimeoutSeconds) * time.Second)
+	l.Late = func(e audit.Event, took time.Duration, err error) {
+		if err != nil {
+			fmt.Fprintf(warn, "hsmgate: the audit line of request %s, held up for %v, failed: %v\n", e.RequestID, took.Round(time.Millisecond), err)
+			return
+		}
+		fmt.Fprintf(warn, "hsmgate: the audit line of request %s was written late, after %v: its call was refused (503); the audit can be written again\n", e.RequestID, took.Round(time.Millisecond))
+	}
+	return l
 }
 
 // ReopenAudit opens the audit file again (after logrotate renamed it); nothing to do when the audit is not a file of the service.
