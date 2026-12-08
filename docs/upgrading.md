@@ -4,6 +4,12 @@ The latest release is supported, and the previous minor release for 30 days ([SE
 
 General steps: read the notes; run `hsmgate check -config …` with the new binary (it needs no PIN); replace the binary or the image (pin the digest); restart; `hsmgate unlock`; look at the audit log. A configuration that the new version refuses is refused at the start, not at the first request. SIGHUP reloads the configuration without a restart for what a reload may change (not the listener, the admin socket, the audit file, the limits, the enabled faces).
 
+## 0.12.1 to 0.12.2
+
+No setting has to change.
+
+- **An audit line has a time limit**, the new setting `audit.write_timeout_seconds` (default 10, [configuration.md](configuration.md)). A call whose line is not written within it is refused with 503 `audit log unavailable` instead of hanging; this is what happens when the reader of standard output stops reading or the disk does not answer. With `audit.sync` on a slow disk, check that the slowest `fsync` stays well under the limit, or raise it. A line that is written late is told on standard error, and it may say `ok` for a call that got 503 ([audit-log.md](audit-log.md)).
+
 ## 0.12.0 to 0.12.1
 
 No setting changes.
