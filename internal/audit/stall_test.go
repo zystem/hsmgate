@@ -44,27 +44,27 @@ func TestAStalledReaderFailsTheWriteInsteadOfHangingIt(t *testing.T) {
 	var seen []error
 	l.Observer = func(_ Event, err error) { seen = append(seen, err) }
 
-	write := func() (error, time.Duration) {
+	write := func() (time.Duration, error) {
 		start := time.Now()
 		done := make(chan error, 1)
 		go func() { done <- l.Write(Event{Op: "decrypt", Result: "ok"}) }()
 		select {
 		case err := <-done:
-			return err, time.Since(start)
+			return time.Since(start), err
 		case <-time.After(5 * time.Second):
 			t.Fatal("the write hangs: the calls would hang with it")
-			return nil, 0
+			return 0, nil
 		}
 	}
 
-	err1, d1 := write()
+	d1, err1 := write()
 	if err1 == nil || l.Healthy() {
 		t.Fatalf("a line that was not written was taken as written: %v, healthy %v", err1, l.Healthy())
 	}
 	if d1 < 300*time.Millisecond {
 		t.Errorf("the first write gave up after %v, before its time limit", d1)
 	}
-	err2, d2 := write()
+	d2, err2 := write()
 	if err2 == nil {
 		t.Fatal("a second line was taken as written while the first is stuck")
 	}
@@ -84,7 +84,7 @@ func TestAStalledReaderFailsTheWriteInsteadOfHangingIt(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	go func() { _, _ = io.Copy(io.Discard, r) }()
-	if err3, _ := write(); err3 != nil {
+	if _, err3 := write(); err3 != nil {
 		t.Fatalf("after the reader went on a line failed: %v", err3)
 	}
 	if len(seen) != 3 || seen[0] == nil || seen[1] == nil || seen[2] != nil {
