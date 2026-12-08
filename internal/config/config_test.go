@@ -335,6 +335,20 @@ func TestMaxConnectionsRange(t *testing.T) {
 	}
 }
 
+func TestAuditWriteTimeoutRange(t *testing.T) {
+	base := "tokens: [{name: t, type: soft, keys: {m: /x}}]\nkeys:\n  k: {versions: [{token: t, label: m}], aad: {mode: fixed}}\nclients:\n"
+	for _, ok := range []string{"audit: {write_timeout_seconds: 0}\n", "audit: {write_timeout_seconds: 1}\n", "audit: {write_timeout_seconds: 600}\n"} {
+		if _, err := Parse([]byte(ok + base)); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"audit: {write_timeout_seconds: -1}\n", "audit: {write_timeout_seconds: 601}\n"} {
+		if _, err := Parse([]byte(bad + base)); err == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+}
+
 const faceBase = `
 tokens: [{name: t, type: soft, keys: {m: /x}}]
 `

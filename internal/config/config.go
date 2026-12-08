@@ -97,6 +97,9 @@ type Config struct {
 		// Sync: write every line to the disk (fsync) before the call is answered, so that a line that was answered for survives a power loss (without it the line is in the cache of
 		// the kernel, which a crash of the process does not lose and a power loss does, for some seconds). Needs File. It costs an fsync for every call.
 		Sync bool `yaml:"sync"`
+		// WriteTimeoutSeconds: how long one line may take to be written before its call is refused (503); 0 means 10. Bounds a reader of standard output that stopped
+		// reading, or a disk that does not answer: the calls then fail instead of hanging.
+		WriteTimeoutSeconds int `yaml:"write_timeout_seconds"`
 	} `yaml:"audit"`
 	Tokens  []Token        `yaml:"tokens"`
 	Keys    map[string]Key `yaml:"keys"`
@@ -356,6 +359,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Audit.MaxSizeMB < 0 || c.Audit.MaxFiles < 0 || c.Audit.MaxSizeMB > 1<<20 || c.Audit.MaxFiles > 1000 {
 		return fmt.Errorf("audit: max_size_mb 0..1048576 and max_files 0..1000")
+	}
+	if c.Audit.WriteTimeoutSeconds < 0 || c.Audit.WriteTimeoutSeconds > 600 {
+		return fmt.Errorf("audit.write_timeout_seconds: 0..600 (0 means 10)")
 	}
 	if (c.Audit.MaxSizeMB > 0 || c.Audit.MaxFiles > 0) && c.Audit.File == "" {
 		return fmt.Errorf("audit.max_size_mb and audit.max_files need audit.file")

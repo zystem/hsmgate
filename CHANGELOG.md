@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **A reader of the audit that stops reading no longer hangs the service.** When the audit went to standard output (no `audit.file`, or `audit.stdout: true`) and whatever read it stopped, every call hung once the pipe was full, with no answer and no error. Now a line has a time limit, the new setting `audit.write_timeout_seconds` (default 10): a call whose line is not written within it is refused with 503 `audit log unavailable`, as for any failure of the audit, and while that line is still stuck the next calls are refused at once. When the reader goes on, the stuck line is written (late; standard error says so, with its request) and the calls are answered again. Nothing is answered without its line, as before. The limit holds for the file too (a disk that does not answer). `TestAStalledReaderFailsTheWriteInsteadOfHangingIt` failed on the old code (the write hung) and passes now; `hsmgate serve` with a pipe nobody read answered 503 after the limit and then at once, and answered again when the pipe was read ([audit-log.md](docs/audit-log.md)); not tried with a stuck journald or container runtime. Cost: `BenchmarkLogWrite` (a destination that takes everything) gave 2.4 to 3.1 µs a line against 1.2 to 2.6 µs before, three runs each on 2026-12-08: about a microsecond, small beside an operation of a token.
+
+### Added
+- `audit.write_timeout_seconds` (0 to 600, 0 means 10; needs a restart) ([configuration.md](docs/configuration.md)).
+
 ## 0.12.1 — 2026-12-08
 
 One fix: `hsmgate check` no longer tries the PIN of a `pin_file` on the card. No setting changes ([upgrading.md](docs/upgrading.md)).
