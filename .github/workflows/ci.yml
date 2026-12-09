@@ -188,6 +188,7 @@ jobs:
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: tools/retry-net.sh go mod download
       - run: GODEBUG=fips140=on go test ./...
+      - run: GODEBUG=fips140=only go test ./...
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: hsmgate-linux-amd64
