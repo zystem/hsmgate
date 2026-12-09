@@ -3,7 +3,7 @@
 services:
   hsmgate:
     # the published image is public: it is pulled without a registry login (checked 2026-12-05). To build locally instead, use the `build:` line below in place of `image:`.
-    image: ghcr.io/zystem/hsmgate:v0.11.0@sha256:428d8abc229cf3e6ef39a2776c8c2b74fa86039a19f4872e972923e92841fa6c   # pinned by digest; Dependabot bumps it. Or: build: {context: ../.., args: {VERSION: dev}}
+    image: ghcr.io/zystem/hsmgate:v0.12.2@sha256:679fe11f500a76494cc3d602a693f3dbc32359b6578dcf64854f85aee7171573   # pinned by digest; Dependabot bumps it. Or: build: {context: ../.., args: {VERSION: dev}}
     restart: unless-stopped
     # root inside the container, with every capability dropped and a read-only root file system: Debian's pcscd asks polkit, which lets only a local
     # active session (or a user a rule names) use the card, and a container process is in none. Verified on a card. For a non-root user, see docs/operations.md.
