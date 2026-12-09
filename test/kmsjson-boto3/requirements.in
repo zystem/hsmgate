@@ -1,2 +1,2 @@
-boto3==1.44.14
+boto3==1.44.19
 cryptography==50.0.2
