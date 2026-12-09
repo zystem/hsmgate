@@ -165,7 +165,7 @@ func WrapSuite(tag string, masterPoint, plain, aad []byte) (string, error) {
 	// a key is made for this one text (a fresh ephemeral key), so a random nonce cannot repeat under it
 	var body []byte
 	if st.own {
-		body = a.Seal(nil, nil, plain, aad)
+		body = a.Seal(nil, nil, plain, aad) // #nosec G407 -- no nonce is passed because the AEAD (NewGCMWithRandomNonce) makes a random one and puts it first
 	} else {
 		nonce := make([]byte, st.nonce)
 		if _, err := rand.Read(nonce); err != nil {
