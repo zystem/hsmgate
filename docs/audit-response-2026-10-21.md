@@ -1,6 +1,6 @@
 # Response to the audit of 2026-10-21
 
-The audit ([docs/security-audit-2026-10-21](security-audit-2026-10-21/CRYPTO.ru.md), snapshot `e766cb7`) found four problems in the KMS-JSON face and one in the limits. All were reproduced from the probes in the audit folder, all were real, none was in a release (the face is not in a tag), and all are fixed in the tree with tests that fail without the fix.
+The audit ([docs/security-audit-2026-10-21](security-audit-2026-10-21/CRYPTO.en.md), snapshot `e766cb7`) found four problems in the KMS-JSON face and one in the limits. All were reproduced from the probes in the audit folder, all were real, none was in a release (the face is not in a tag), and all are fixed in the tree with tests that fail without the fix.
 
 | ID | Finding | Verdict | Fix | Test |
 |---|---|---|---|---|
