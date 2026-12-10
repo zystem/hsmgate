@@ -45,6 +45,7 @@ type suite struct {
 	hash     func() hash.Hash
 	aead     func(key []byte) (cipher.AEAD, error)
 	nonce    int
+	own      bool // the AEAD makes the nonce itself and puts it before the ciphertext (the layout is nonce || ciphertext || tag, as when the program does it)
 	approved bool // every algorithm of the suite is approved in a FIPS 140-3 module
 }
 
@@ -53,12 +54,13 @@ func gcm(key []byte) (cipher.AEAD, error) {
 	if err != nil {
 		return nil, err
 	}
-	return cipher.NewGCM(b)
+	// the module makes the nonce and puts it first: the same bytes as a nonce made here, and the only use of GCM that FIPS 140-only mode allows
+	return cipher.NewGCMWithRandomNonce(b)
 }
 
 var suites = map[string]suite{
-	"ecies2": {hash: sha256.New, aead: gcm, nonce: 12, approved: true},
-	"ecies3": {hash: sha512.New, aead: gcm, nonce: 12, approved: true},
+	"ecies2": {hash: sha256.New, aead: gcm, nonce: 12, own: true, approved: true},
+	"ecies3": {hash: sha512.New, aead: gcm, nonce: 12, own: true, approved: true},
 	"ecies4": {hash: sha256.New, aead: func(k []byte) (cipher.AEAD, error) { return chacha20poly1305.NewX(k) }, nonce: chacha20poly1305.NonceSizeX, approved: false},
 }
 
@@ -161,11 +163,16 @@ func WrapSuite(tag string, masterPoint, plain, aad []byte) (string, error) {
 		return "", err
 	}
 	// a key is made for this one text (a fresh ephemeral key), so a random nonce cannot repeat under it
-	nonce := make([]byte, st.nonce)
-	if _, err := rand.Read(nonce); err != nil {
-		return "", err
+	var body []byte
+	if st.own {
+		body = a.Seal(nil, nil, plain, aad) // #nosec G407 -- no nonce is passed because the AEAD (NewGCMWithRandomNonce) makes a random one and puts it first
+	} else {
+		nonce := make([]byte, st.nonce)
+		if _, err := rand.Read(nonce); err != nil {
+			return "", err
+		}
+		body = a.Seal(nonce, nonce, plain, aad)
 	}
-	body := a.Seal(nonce, nonce, plain, aad)
 	return tag + "." + fp + "." + hex.EncodeToString(ephPoint) + "." + hex.EncodeToString(body), nil
 }
 
@@ -212,7 +219,12 @@ func Unwrap(masterPoint []byte, d Deriver, wrapped string, aad []byte) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
-	plain, err := a.Open(nil, body[:st.nonce], body[st.nonce:], aad)
+	var plain []byte
+	if st.own {
+		plain, err = a.Open(nil, nil, body, aad)
+	} else {
+		plain, err = a.Open(nil, body[:st.nonce], body[st.nonce:], aad)
+	}
 	if err != nil {
 		return nil, ErrDamaged
 	}

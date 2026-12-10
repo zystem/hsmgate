@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- The tests now pass under `GODEBUG=fips140=only` too, and CI runs them there. AES-GCM of the sealed formats (`ecies2`, `ecies3`) is now made with `cipher.NewGCMWithRandomNonce` of the standard library, which the mode allows: the module makes the random nonce and puts it before the ciphertext, the same layout as before, so **the sealed text does not change and what was sealed by an older version opens as before** (the test vectors of the formats pass unchanged). The service itself was not run with `fips140=only` ([compliance.md](docs/compliance.md)).
+
 ## 0.12.2 — 2026-12-09
 
 One fix: a reader of the audit that stops reading no longer hangs the service; the calls are refused (503) after a time limit, and answered again when it goes on. One new setting with a default, `audit.write_timeout_seconds`; nothing has to change ([upgrading.md](docs/upgrading.md)).

@@ -84,7 +84,8 @@ func TestTokens(t *testing.T) {
 func TestReadRSAPublic(t *testing.T) {
 	dir := t.TempDir()
 	key, _ := rsa.GenerateKey(rand.Reader, 2048)
-	small, _ := rsa.GenerateKey(rand.Reader, 1024)
+	// a public key of 1024 bits made from a number, not generated: FIPS 140-only mode does not make RSA keys that small, and the reader only looks at the size
+	small := &rsa.PrivateKey{PublicKey: rsa.PublicKey{N: new(big.Int).Add(new(big.Int).Lsh(big.NewInt(1), 1023), big.NewInt(1)), E: 65537}}
 	pkix, _ := x509.MarshalPKIXPublicKey(&key.PublicKey)
 	write := func(name string, b []byte) string {
 		p := filepath.Join(dir, name)
