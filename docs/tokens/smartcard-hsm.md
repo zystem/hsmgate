@@ -92,6 +92,17 @@ The card does more than either PKCS#11 module shows. The vendor's public scripts
 
 An EC key refuses the AES commands (`6A81`) and an AES key refuses ECDH (`6A86`): the key types stay apart on the card. An AES-256 key made with the vendor's module's `CKM_AES_KEY_GEN` carries all four AES algorithms (10, 11, 18, 99). Still no AES-GCM.
 
+### Can an AES key leave the card? (tried 2026-12-12)
+
+Run with `tools/scard-spike` (`spike PINFILE wrap DOMAIN`) on the same card (firmware 4.1), in a key domain with a complete DKEK, with the card's own commands over PC/SC and two test keys that were deleted at the end (the key numbers on the card were the same before and after; the service on the card went on answering):
+
+| Key (AES-256, made with `00 48 key B2`, in the key domain) | CMAC (`80 78 key 18`) | Export (`80 72 key 92`) |
+|---|---|---|
+| algorithms `18` (CMAC) and `92` (wrap) | 16 bytes, repeatable, depends on the message | **9000, a blob of 91 bytes** (the key encrypted under the DKEK of the domain) |
+| algorithm `18` only | the same | **`6A81`: refused**, the key cannot leave the card |
+
+So an AES key made without the wrap algorithm cannot be taken out of the card by anyone who can use it, and one made with it leaves only as a blob that needs the DKEK shares to be opened. Not run: the blob put onto a second card, the blob opened without the shares, a domain of the XKEK kind, AES keys under load or in a second program at the same time as the service.
+
 ### Speed (measured 2026-10-21, the same card, the reader OMNIKEY 3x21, one caller, 40 calls in a row)
 
 | Operation | mean ms | per second |

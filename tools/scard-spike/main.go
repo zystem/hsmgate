@@ -367,6 +367,71 @@ func main() {
 		v.close()
 		// software, for comparison
 		report("software    ECDH P-256 (Go)", timeN(2000, func() { k, _ := ecdh.P256().GenerateKey(rand.Reader); k.ECDH(peer.PublicKey()) }))
+	case "domains":
+		// read only: the status of the key domains 0 to 7 (no PIN is sent)
+		c := connect()
+		c.selectApplet()
+		for n := byte(0); n < 8; n++ {
+			rsp, sw := c.tx(apdu(0x80, 0x52, 0x00, n, nil, true))
+			fmt.Printf("domain %d: SW %04x data %s\n", n, sw, hex.EncodeToString(rsp))
+		}
+		fmt.Println("key refs:", c.keyRefs())
+		c.close()
+	case "wrap":
+		// what a key with and without the wrap algorithm does: os.Args[3] is the key domain number
+		if len(os.Args) < 4 {
+			fmt.Println("usage: spike PINFILE wrap DOMAIN")
+			os.Exit(2)
+		}
+		var dom byte
+		fmt.Sscan(os.Args[3], &dom)
+		c := connect()
+		c.selectApplet()
+		c.verify(pin)
+		before := c.keyRefs()
+		used := map[int]bool{}
+		for _, r := range before {
+			used[r] = true
+		}
+		var ids []byte
+		for r := 0xF0; r < 0xFF && len(ids) < 2; r++ {
+			if !used[r] {
+				ids = append(ids, byte(r))
+			}
+		}
+		if len(ids) < 2 {
+			must(fmt.Errorf("no two free key numbers"), "pick the test keys")
+		}
+		withWrap, noWrap := ids[0], ids[1]
+		del := func(id byte) {
+			_, sw := c.tx(apdu(0x00, 0xE4, 0x02, 0x00, []byte{0xCC, id}, false))
+			fmt.Printf("delete key %d: SW %04x\n", id, sw)
+		}
+		defer func() { // the test keys go in every case
+			c.selectApplet()
+			c.verify(pin)
+			del(withWrap)
+			del(noWrap)
+			fmt.Println("key refs before:", before)
+			fmt.Println("key refs after: ", c.keyRefs())
+			c.close()
+		}()
+		gen := func(id byte, algs []byte) uint16 {
+			body := append([]byte{0x91, byte(len(algs))}, algs...)
+			body = append(body, 0x92, 0x01, dom)
+			_, sw := c.tx(apdu(0x00, 0x48, id, 0xB2, body, true))
+			return sw
+		}
+		fmt.Printf("make AES-256 key %d (CMAC, WRAP) in domain %d: SW %04x\n", withWrap, dom, gen(withWrap, []byte{0x18, 0x92}))
+		fmt.Printf("make AES-256 key %d (CMAC only)  in domain %d: SW %04x\n", noWrap, dom, gen(noWrap, []byte{0x18}))
+		for _, id := range []byte{withWrap, noWrap} {
+			a, swa := c.tx(apdu(0x80, 0x78, id, 0x18, []byte("psk-test-1"), true))
+			b, _ := c.tx(apdu(0x80, 0x78, id, 0x18, []byte("psk-test-1"), true))
+			d, _ := c.tx(apdu(0x80, 0x78, id, 0x18, []byte("psk-test-2"), true))
+			fmt.Printf("CMAC with key %d: SW %04x, %d bytes, repeatable %v, depends on message %v\n", id, swa, len(a), bytes.Equal(a, b), !bytes.Equal(a, d))
+			blob, sw := c.tx([]byte{0x80, 0x72, id, 0x92, 0x00, 0x00, 0x00})
+			fmt.Printf("export (wrap) key %d: SW %04x, %d bytes\n", id, sw, len(blob))
+		}
 	case "clean":
 		o := openP11(opensc, pin)
 		n := o.destroyAll(idEC)
