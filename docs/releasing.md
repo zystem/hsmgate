@@ -27,6 +27,10 @@ For a maintainer (either of the two, [GOVERNANCE.md](../GOVERNANCE.md)). A relea
 9. In `compose.yaml` the example image is a release and a digest; Dependabot proposes the bump, merge it.
 10. If something is wrong with a release, do not move the tag: fix on `main` and make the next release; say what was wrong in its notes.
 
+## The Go client module
+
+`client/` is a module of its own, `github.com/zystem/hsmgate/client`; its version is not the version of the service. Its tag is `client/vX.Y.Z` (a Go module in a subdirectory needs the directory as the prefix), signed like the others and pushed alone: `git tag -s -m "client/vX.Y.Z" client/vX.Y.Z`, check with `git tag -v`, `git push origin client/vX.Y.Z`. **It does not start the workflow `Release`**, which runs on tags `v*` only (a tag that starts with `client/` does not match). Before it, the job `client` of `ci.yml` must be green on the commit, and the exported names must not break what the README of the module promises. Nothing else is published for it: the proxy at proxy.golang.org takes the module from the tag.
+
 ## Setting up the signature of a tag (once)
 
 ```bash

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **A Go client of the Transit face as a module of its own**, `github.com/zystem/hsmgate/client` (the directory `client/`, the standard library only, no dependency). Tagged `client/vX.Y.Z`, apart from the releases of the service, which `client/v*` tags do not start ([client/README.md](client/README.md), [releasing.md](docs/releasing.md)). Its tests run in CI against a stand-in and against the real service (`hsmgate dev` built from the same commit). Not run: against a service with a card or a `tls.require_post_quantum` setting.
+
 ## 0.12.3 — 2026-12-12
 
 Built with Go 1.26.12 (the binaries) and 1.27.5 (the images), which fix the standard library vulnerabilities below. No setting changes ([upgrading.md](docs/upgrading.md)).
