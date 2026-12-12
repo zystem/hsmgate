@@ -1,6 +1,6 @@
 module github.com/zystem/hsmgate/test/kmsrest-sdk
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.24.0
