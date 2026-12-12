@@ -4,13 +4,13 @@
 #
 #    pip-compile --allow-unsafe --generate-hashes --output-file=requirements.txt requirements.in
 #
-boto3==1.44.14 \
-    --hash=sha256:46d88885d6ef1863ef0f3622300a61c69f7d95424819751077c80ddebc4ca461 \
-    --hash=sha256:e32345c0439e94fb08c1c806578ea7b86ecd446fd7c7c0960bc1742fd89aaabe
+boto3==1.44.21 \
+    --hash=sha256:4fd91567b81c77f45ef55843998a1f8a9afe1cd76b5696564911ad8ef7917803 \
+    --hash=sha256:a205e807ca85035f6984b2b10da71085e8bb0f7641e849f496bcddff9a3232a2
     # via -r requirements.in
-botocore==1.44.18 \
-    --hash=sha256:300bc45095e810c5d915cefacdd6ea9ef786fe566aa4e221bf0449b4e0e95076 \
-    --hash=sha256:c78f0a2346b4700d77702530d04c1fed525ef0bb9723218eb8a7cfeae07b6b28
+botocore==1.44.23 \
+    --hash=sha256:839b05f77d46b7c2fda003c7274ae55bc3751516ad6213b707abf1687c3a6f4b \
+    --hash=sha256:881ae605df66fd9e45da8c8147ca20807a553bdf253da7432321db5c51b4bac8
     # via
     #   boto3
     #   s3transfer
