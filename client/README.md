@@ -47,11 +47,18 @@ another context: hsmgate answered 400: invalid ciphertext: cannot be opened with
 | `New(Config) (*Client, error)` | Checks the settings and loads the certificate. Calls nothing. |
 | `(*Client).Encrypt(ctx, aad, plain) (string, error)` | Seals under the latest version of the key. `aad` is the *context* of the Transit API: it is bound into the ciphertext, and the service checks it against the prefixes the key allows. `plain` must not be empty. |
 | `(*Client).Decrypt(ctx, aad, ciphertext) ([]byte, error)` | Opens a ciphertext with the same `aad`. |
-| `(*Client).Close()` | Drops idle connections. |
+| `(*Client).Rewrap(ctx, aad, ciphertext) (string, error)` | Opens a ciphertext inside the service and seals it again under the latest version of the key, with the same `aad`; the plaintext does not leave the service. The operation of a key rotation; the client needs `rewrap` in its grant. |
+| `(*Client).KeyInfo(ctx) (KeyInfo, error)` | The state of the key (`GET keys/<name>`), without making the token work: `Name`, `LatestVersion` (the version new ciphertexts get: compare it with the `N` of `vault:vN:` to find those that `Rewrap` should renew), `MinDecryptionVersion`, `TokenState` (`ready`, `locked`, `absent`) and `Fingerprints` (version to the SHA-256 of the public key). Any grant on the key allows it; the service allows 120 a minute for a client and key. |
+| `(*Client).Health(ctx) error` | Is the service up (`GET /v1/sys/health`): nil means it answered 200. Made once, no retries, no token touched: for a readiness check. |
+| `(*Client).Close()` | Drops idle connections. May be called more than once, and the client is usable after it. |
 | `*Error` | An answer that is not 200 (`Status`, `Messages`, `Retryable`); `Status` 0 means the call did not get an answer. |
 | `Transient(err) bool` | True when waiting can cure the error (the service is locked, busy, down or starting). |
 
-The client is safe for use by several goroutines.
+**Retries.** A call that waiting can cure (no answer, 502, 503, 504, 429, or any answer with the header `X-Hsmgate-Retryable: true`) is made again up to `Tries` times, and **the context of the caller ends the tries** at once. A final answer (400 such as `context not allowed for this key`, 403, 404 and the rest of the 4xx) is never repeated. `Error.Error()` reads `hsmgate answered <status>: <the service's own words>`.
+
+**Certificates are read again.** The client certificate and its key are read again when their files change (checked at each new TLS handshake, by modification time and size), and so is the `CAFile` (checked at most once a second): a renewal by cert-manager or by `hsmgate ca client` is used by the next connection with no restart. A new file that cannot be read or holds no certificate (a replacement half written) leaves the last good one in use. A connection that is already open keeps what it was made with until it is closed (idle ones after 60 seconds).
+
+The client is safe for use by several goroutines and has no global state. One `Config.Key` serves any number of contexts (`aad`); a program that uses several keys makes one client for each.
 
 TLS 1.3 only. No key-exchange group is named, so the hybrid `X25519MLKEM768` that Go offers is agreed when the service takes it; a service with `tls.require_post_quantum` refuses a client that cannot. The certificate signatures are not post-quantum.
 
