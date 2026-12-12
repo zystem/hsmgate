@@ -35,6 +35,8 @@ type Face struct {
 	Policy   *policy.Policy
 	Audit    *audit.Log
 	Identify Identify
+	// Version is the version of the program. GET sys/health tells it to a client that showed a certificate the service verified, and to no one else ("hsmgate"); empty: never told.
+	Version string
 
 	mu    sync.RWMutex
 	gate  *gate.Gate // the line to the tokens, shared with the other face; nil: no bound
@@ -85,7 +87,7 @@ func (f *Face) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 	}
 	f.mu.RLock()
-	g := &Face{Cfg: f.Cfg, Tokens: f.Tokens, Policy: f.Policy, Audit: f.Audit, Identify: f.Identify, gate: f.gate}
+	g := &Face{Cfg: f.Cfg, Tokens: f.Tokens, Policy: f.Policy, Audit: f.Audit, Identify: f.Identify, Version: f.Version, gate: f.gate}
 	t := f.track
 	if t != nil {
 		t.wg.Add(1) // under the read lock: Reload swaps the tracker under the write lock, so no request joins a generation that is being waited for
@@ -117,7 +119,13 @@ func (f *Face) serve(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	switch {
 	case path == "/v1/sys/health":
-		reply(w, 200, map[string]any{"initialized": true, "sealed": false, "standby": false, "version": "hsmgate"})
+		// The version is told to a peer with a verified client certificate only: when a client of the configuration may come without one (`no_cert`), the handshake lets such a peer
+		// reach this handler, and the exact version would tell it which known flaws apply. Everyone else gets the fixed word that clients of OpenBao accept.
+		version := "hsmgate"
+		if f.Version != "" && r.TLS != nil && len(r.TLS.VerifiedChains) > 0 {
+			version = f.Version
+		}
+		reply(w, 200, map[string]any{"initialized": true, "sealed": false, "standby": false, "version": version})
 		return
 	case path == "/v1/auth/token/lookup-self" || path == "/v1/auth/token/renew-self":
 		// a token is never an authentication here; a client the policy knows gets a token that never expires, so that nothing tries to renew it.

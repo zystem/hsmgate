@@ -60,7 +60,7 @@ Request as for decrypt. Response `200`: `{"data": {"ciphertext": "vault:v<latest
 
 | Call | Answer |
 |---|---|
-| `GET /v1/sys/health` | `200 {"initialized": true, "sealed": false, "standby": false, "version": "hsmgate"}`; needs no client in the policy, does not touch the token |
+| `GET /v1/sys/health` | `200 {"initialized": true, "sealed": false, "standby": false, "version": "<version>"}`; needs no client in the policy, does not touch the token. `version` is the version of the program (for example `v0.12.4`) **when the peer showed a client certificate that the service verified**, and the fixed word `hsmgate` otherwise (a peer without a certificate can get here only when a client of the configuration has `no_cert`) |
 | `GET /v1/auth/token/lookup-self` | `200` with `data.ttl = 0`, `data.creation_ttl = 0` for a client the policy knows (a token that never expires, so clients do not try to renew); `403` for a certificate the policy does not know, so such a client fails at its start |
 | `POST /v1/auth/token/renew-self` | the same, with an `auth` block |
 
