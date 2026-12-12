@@ -53,7 +53,7 @@ paths:
       tags: [compat]
       operationId: health
       summary: Is the service up
-      description: Does not touch the token and needs no client in the policy (the TLS handshake already needs a certificate of the client CA). Use `keys/{name}` for the state of the token.
+      description: Does not touch the token and needs no client in the policy (the TLS handshake already needs a certificate of the client CA). Use `keys/{name}` for the state of the token. `version` is the version of the program for a peer with a verified client certificate, and the word `hsmgate` for any other (a peer without a certificate reaches this path only when a client has `no_cert`).
       responses:
         '200':
           description: Up

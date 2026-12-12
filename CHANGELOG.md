@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- **`GET /v1/sys/health` of the Transit face tells the version of the program** (`"version": "v0.12.4"`) **to a client that showed a verified certificate**; any other peer gets the fixed word `hsmgate`, as before (a peer without a certificate gets here only when a client has `no_cert`). OpenBao clients ignore the field ([transit.md](docs/specs/transit.md), [threat-model.md](docs/threat-model.md)). Tried with `hsmgate dev` and `curl` with and without a certificate; the `no_cert` case is covered by a unit test only, not run with a real service.
 - **A Go client of the Transit face as a module of its own**, `github.com/zystem/hsmgate/client` (the directory `client/`, the standard library only, no dependency). Tagged `client/vX.Y.Z`, apart from the releases of the service, which `client/v*` tags do not start ([client/README.md](client/README.md), [releasing.md](docs/releasing.md)). Its tests run in CI against a stand-in and against the real service (`hsmgate dev` built from the same commit). Not run: against a service with a card or a `tls.require_post_quantum` setting.
 
 ## 0.12.3 — 2026-12-12
