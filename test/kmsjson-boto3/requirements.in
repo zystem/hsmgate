@@ -1,2 +1,2 @@
 boto3==1.44.21
-cryptography==50.0.2
+cryptography==51.0.1
