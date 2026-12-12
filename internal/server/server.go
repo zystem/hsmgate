@@ -69,6 +69,9 @@ type Server struct {
 	checkOnly bool
 }
 
+// Version is the version of the program, set by the main package before New. The Transit face tells it to a client with a verified certificate (sys/health); empty: it is never told.
+var Version string
+
 // New builds the service from a checked configuration; auditOut nil means the file of the configuration, or standard output.
 func New(cfg *config.Config, auditOut io.Writer) (*Server, error) {
 	return build(cfg, auditOut, false)
@@ -97,7 +100,7 @@ func build(cfg *config.Config, auditOut io.Writer, checkOnly bool) (*Server, err
 		return nil, err
 	}
 	s.gen = gen
-	s.face = &transit.Face{Cfg: cfg, Tokens: gen.tokens, Policy: gen.pol, Audit: s.audit}
+	s.face = &transit.Face{Cfg: cfg, Tokens: gen.tokens, Policy: gen.pol, Audit: s.audit, Version: Version}
 	conc, wait := cfg.Limits.MaxConcurrent, time.Duration(cfg.Limits.QueueSeconds)*time.Second
 	if conc == 0 {
 		conc = 8

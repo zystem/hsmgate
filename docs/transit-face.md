@@ -19,7 +19,7 @@ The service does the ECIES itself (the token does only ECDH, so a token or a mod
 | key versions | one version per physical key/public key; new key = new version; `min_decryption_version`, `latest_version` as Transit reports them |
 | `rewrap` | open under the version in the text, seal to the latest version, without the plaintext leaving the process |
 | `GET keys/<name>` | `type: "ecdh-es-p256"` (extension), `latest_version`, `keys` (public keys by version, base64 DER), `supports_*` flags; no token access |
-| `GET sys/health`, `auth/token/lookup-self`, `renew-self` | answered with fixed values so existing clients start; the token is never an authentication |
+| `GET sys/health`, `auth/token/lookup-self`, `renew-self` | answered with fixed values so existing clients start; the token is never an authentication. `sys/health` tells the version of the program to a peer with a verified client certificate only |
 
 Not implemented (return Transit-style 4xx): `datakey`, `sign`, `verify`, `hmac`, `hash`, `random`, key creation and export through the API. Keys are created by the operator in the configuration and on the token.
 

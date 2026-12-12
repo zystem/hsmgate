@@ -55,6 +55,7 @@ func die(err error) {
 }
 
 func main() {
+	server.Version = version // the Transit face tells it to a client with a verified certificate
 	if len(os.Args) >= 2 && (os.Args[1] == "encrypt" || os.Args[1] == "decrypt") {
 		run := runEncrypt
 		if os.Args[1] == "decrypt" {
