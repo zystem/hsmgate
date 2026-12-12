@@ -138,3 +138,47 @@ func TestRealServiceDownIsTransient(t *testing.T) {
 		t.Fatalf("a service that is down: not transient: %v", err)
 	}
 }
+
+func TestRealServiceRewraps(t *testing.T) {
+	c, err := New(startDev(t, "demo-ctx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx := context.Background()
+	ct, err := c.Encrypt(ctx, "demo/a", []byte("rotate me"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	re, err := c.Rewrap(ctx, "demo/a", ct)
+	if err != nil || !strings.HasPrefix(re, "vault:v1:") || re == ct {
+		// one version of the key only: the text is sealed again (a new random part), still under v1
+		t.Fatalf("Rewrap: %q %v (was %q)", re, err, ct)
+	}
+	if plain, err := c.Decrypt(ctx, "demo/a", re); err != nil || string(plain) != "rotate me" {
+		t.Fatalf("the rewrapped text: %q %v", plain, err)
+	}
+	var e *Error
+	if _, err := c.Rewrap(ctx, "demo/b", ct); !errors.As(err, &e) || e.Retryable {
+		t.Fatalf("a wrong context: %v", err)
+	}
+}
+
+func TestRealServiceKeyInfoAndHealth(t *testing.T) {
+	c, err := New(startDev(t, "demo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx := context.Background()
+	info, err := c.KeyInfo(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Name != "demo" || info.LatestVersion != 1 || info.TokenState != "ready" || len(info.Fingerprints[1]) != 64 {
+		t.Fatalf("KeyInfo: %+v", info)
+	}
+	if err := c.Health(ctx); err != nil {
+		t.Fatalf("Health: %v", err)
+	}
+}

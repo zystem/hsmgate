@@ -123,6 +123,15 @@ func newFake(t *testing.T, p *pki) *fake {
 				return
 			}
 		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/transit/keys/k1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"name": "k1", "latest_version": 2, "min_decryption_version": 1, "token_state": "ready",
+				"keys": map[string]any{"1": map[string]any{"fingerprint": "aa"}, "2": map[string]any{"fingerprint": "bb"}}}})
+			return
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sys/health":
+			_ = json.NewEncoder(w).Encode(map[string]any{"initialized": true, "sealed": false, "standby": false, "version": "hsmgate"})
+			return
+		}
 		var in struct{ Plaintext, Ciphertext, Context string }
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || r.Method != http.MethodPut {
 			w.WriteHeader(400)
@@ -142,6 +151,14 @@ func newFake(t *testing.T, p *pki) *fake {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"plaintext": base64.StdEncoding.EncodeToString([]byte(reverse(rest)))}})
+		case strings.HasPrefix(r.URL.Path, "/v1/transit/rewrap/k1"):
+			body, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(in.Ciphertext, "vault:v1:"))
+			if c, _, _ := strings.Cut(string(body), "#"); c != string(ctxBytes) {
+				w.WriteHeader(400)
+				_, _ = w.Write([]byte(`{"errors":["the ciphertext cannot be opened with this context"]}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"ciphertext": "vault:v2:" + base64.StdEncoding.EncodeToString(body)}})
 		default:
 			w.WriteHeader(404)
 		}
