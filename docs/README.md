@@ -25,7 +25,7 @@ What hsmgate is, and a one-minute try: [the README](../README.md). The rest, by 
 - [troubleshooting.md](troubleshooting.md): a message, what it means, what to do
 
 ## I connect a client
-- [guides/clients.md](guides/clients.md): recipes (the command line, `curl`, OpenBao, Kubernetes)
+- [guides/clients.md](guides/clients.md): recipes (the Go client, the command line, `curl`, OpenBao, Kubernetes); the Go client: [client/README.md](../client/README.md)
 - [specs/](specs/README.md): the Transit API ([transit.md](specs/transit.md), [openapi.yaml](../api/openapi.yaml)), Kubernetes KMS v2, the KMS-JSON, gRPC and REST faces, the sealed format
 - [guides/kubernetes-pod-secrets.md](guides/kubernetes-pod-secrets.md), [guides/kms-json-clients.md](guides/kms-json-clients.md)
 

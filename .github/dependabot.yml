@@ -4,6 +4,7 @@ updates:
     directories:
       - "/"
       - "/tui"
+      - "/client"
       - "/test/kmsjson-sdk"
       - "/test/kmsgrpc-sdk"
       - "/test/kmsrest-sdk"

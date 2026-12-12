@@ -4,6 +4,10 @@ What every client needs is the same three files and an address: its **certificat
 
 The examples use the service that `hsmgate dev` starts ([README](../../README.md#try-it-in-a-minute-no-hardware-nothing-to-prepare)): the key `demo` (no context) and `demo-ctx` (a context beginning with `demo/`). Replace the address and the names with yours.
 
+## The Go client
+
+A program in Go uses [the module `github.com/zystem/hsmgate/client`](../../client/README.md): no dependency, the retries for a locked or restarting service, and `Transient(err)` to tell a final refusal from one that waiting cures. `go get github.com/zystem/hsmgate/client@latest`; the calls, the settings and their defaults are in its README.
+
 ## The command line: `hsmgate encrypt` and `decrypt`
 
 ```bash
