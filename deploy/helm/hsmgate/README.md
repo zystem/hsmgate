@@ -7,7 +7,7 @@ Runs hsmgate with a **software token** (the private keys are files in a Secret):
 The chart is an OCI artifact on ghcr.io, signed like the image ([verifying-releases.md](../../../docs/verifying-releases.md)). It is public, and so is the image: no registry login is needed (checked 2026-12-05 for chart 0.11.0 and image v0.11.0).
 
 ```bash
-helm install hsmgate oci://ghcr.io/zystem/charts/hsmgate --version 0.12.2 \
+helm install hsmgate oci://ghcr.io/zystem/charts/hsmgate --version 0.12.3 \
   --namespace hsmgate --create-namespace \
   -f my-values.yaml
 ```
@@ -85,7 +85,7 @@ OpenBao unseals itself through hsmgate with `seal "transit"`: the key stays behi
 1. *In A.* A name that resolves to the ingress controller of A is needed (say `hsmgate.example.com`); the chart puts it into the certificate of the service. The controller must pass the TLS through (ingress-nginx: `--enable-ssl-passthrough`).
 
    ```bash
-   helm install hsmgate oci://ghcr.io/zystem/charts/hsmgate --version 0.12.2 -n hsmgate --create-namespace \
+   helm install hsmgate oci://ghcr.io/zystem/charts/hsmgate --version 0.12.3 -n hsmgate --create-namespace \
      -f examples/values-openbao.yaml --set ingress.enabled=true --set ingress.host=hsmgate.example.com
    ```
 
