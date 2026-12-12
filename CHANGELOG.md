@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.12.3 — 2026-12-12
+
+Built with Go 1.26.12 (the binaries) and 1.27.5 (the images), which fix the standard library vulnerabilities below. No setting changes ([upgrading.md](docs/upgrading.md)).
+
+### Security
+- **GO-2026-7037, GO-2026-7049, GO-2026-7051 and GO-2026-7052** (net/http, mime/multipart, the HTTP/2 code of net/http): the 0.12.2 binaries (Go 1.26.11) have them, and `govulncheck` says that the program reaches them (for example `kmsrest` calls `http.Request.ParseForm`). The images of 0.12.2 (Go 1.27.4) also have **GO-2026-7038** (encoding/json) and **GO-2026-7039** (mime/multipart). Built with Go 1.26.12 and 1.27.5, `govulncheck` is clean on the sources of the main module and of `tui`. Update from 0.12.2.
 
 ### Changed
 - The tests now pass under `GODEBUG=fips140=only` too, and CI runs them there. AES-GCM of the sealed formats (`ecies2`, `ecies3`) is now made with `cipher.NewGCMWithRandomNonce` of the standard library, which the mode allows: the module makes the random nonce and puts it before the ciphertext, the same layout as before, so **the sealed text does not change and what was sealed by an older version opens as before** (the test vectors of the formats pass unchanged). The service itself was not run with `fips140=only` ([compliance.md](docs/compliance.md)).
