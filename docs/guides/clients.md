@@ -55,6 +55,37 @@ seal "transit" {
 
 Then `bao operator init -recovery-shares=1`; OpenBao opens itself after a restart. In Kubernetes, with the Helm charts of both, and across two clusters: [the chart's README](../../deploy/helm/hsmgate/README.md#openbao-auto-unseal). Run against OpenBao v2.6.1 over mTLS ([transit-face.md](../transit-face.md)).
 
+## blobgate: sealed secrets, in one key
+
+blobgate (a store of blobs that uses the Go client, [client/README.md](../../client/README.md)) keeps three kinds of secret under one key of hsmgate, told apart by the **context**. The key is in `aad.mode: context` and the three prefixes are the whole list in `aad.allow`; the client needs `encrypt` and `decrypt` on the key, and `rewrap` for a later change of the key version (blobgate does not call it today).
+
+```yaml
+keys:
+  blobgate:
+    versions: [{token: soft, label: m1}]      # or a card; see the other examples
+    aad:
+      mode: context
+      allow: ["blobgate/seal-key/v1|", "blobgate/store/v1|", "blobgate/backup-key/v1|"]
+clients:
+  - name: blobgate
+    identity: {cn: blobgate}                  # the common name of its client certificate
+    keys:
+      blobgate: {ops: [encrypt, decrypt, rewrap]}
+```
+
+| Prefix | What is sealed | blobgate setting |
+|---|---|---|
+| `blobgate/seal-key/v1\|` | the key of the secrets of the stores, kept in hsmgate | `BLOBGATE_SEAL_MODE=hsmgate-key` |
+| `blobgate/store/v1\|` + the name of the store | the secrets of each store, sealed by hsmgate | `BLOBGATE_SEAL_MODE=hsmgate-rows` |
+| `blobgate/backup-key/v1\|` | the key of the database backups, kept in hsmgate | `BLOBGATE_BACKUP_KEY_SEALED` |
+
+These are the defaults of blobgate; each can be changed there (its own documentation names the settings), and `allow:` must then name the new prefix.
+
+- **Size.** A value is at most the key's `max_bytes` (8192 by default, [configuration.md](../configuration.md)). The secrets of one store are one value, so a store with very many nodes can exceed it: blobgate then refuses the save with "larger than hsmgate takes". Raise `max_bytes` on the key (up to 1 MiB) if that happens.
+- **Availability.** blobgate waits for hsmgate at its start for up to 2 minutes, and restoring the backups after the loss of its cluster needs hsmgate to answer. Run hsmgate apart from the cluster that blobgate runs in.
+
+How it was checked: on 2026-12-12 the configuration above was loaded with `hsmgate check` (configuration ok), served by a temporary instance (software token, hsmgate built from `main`), and `hsmgate encrypt` and `decrypt` sealed and opened a text with each of the three prefixes; a context outside them (`other/x`) was refused with `context not allowed for this key`. The blobgate project reports that its tests passed against `hsmgate dev` 0.12.2 with and without `tls.require_post_quantum` (that run is theirs, not repeated here). Not run: `rewrap`, a change of the key version, a card, hsmgate in Kubernetes with blobgate.
+
 ## Kubernetes
 
 - **Encryption of etcd** (the API server's `EncryptionConfiguration` with a KMS v2 provider): through the `vault-kubernetes-kms` plugin, which speaks Transit: [kubernetes-kms-v2.md](../specs/kubernetes-kms-v2.md).
