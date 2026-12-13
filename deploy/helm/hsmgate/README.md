@@ -135,7 +135,7 @@ fluentbit:
         Format json_lines
 ```
 
-Delivery is not part of the audit guarantee: the file is the record, and a failed send is retried by Fluent Bit, not by hsmgate. The container runs as uid 0 (the file is 0640, owned by root), read-only root file system, no capability; the volume is mounted read-only. Run on 2026-11-13 in Docker with the rendered configuration and a sample file (the lines came out as JSON with a `date`); **not run in a cluster, not run against a real store**. The sample for VictoriaLogs is from its documentation, not tried. For Falco see [examples/falco](examples/falco/README.md): Fluent Bit cannot feed its `collector` (it joins lines into one request).
+Delivery is not part of the audit guarantee: the file is the record, and a failed send is retried by Fluent Bit, not by hsmgate. The container runs as uid 0 (the file is 0640, owned by root), read-only root file system, no capability; the volume is mounted read-only. Run on 2026-11-13 in Docker with the rendered configuration and a sample file (the lines came out as JSON with a `date`); The sample for VictoriaLogs was then run in a cluster against a real store, see below (2026-12-13). For Falco see [examples/falco](examples/falco/README.md): Fluent Bit cannot feed its `collector` (it joins lines into one request).
 
 ### Your own containers and volumes
 
@@ -149,7 +149,9 @@ Delivery is not part of the audit guarantee: the file is the record, and a faile
   - The pod became ready with the default probe, `hsmgate ping` with the whole TLS handshake and the certificate of `<release>-probe`; in a minute of probes the service log had **no** `TLS handshake error` line and the audit file stayed empty.
   - `audit.file=true`, `audit.maxSizeMB=1`, `audit.maxFiles=2` (and `audit.stdout` at its default, on): 9000 `encrypt` calls of one client (one process, a key in `context` mode). `audit.log.1` held 5999 lines (1,048,478 bytes, under the limit), `audit.log` the other 3001: none lost or split. The same 9000 lines were in `kubectl logs`. No rotation warning.
   - SIGHUP: the file was renamed (`audit.log` to `audit.log.manual`) from a container of the pod, `kill -HUP 1` sent from an ephemeral container, the service logged `configuration reloaded`, made a new empty `audit.log`, and 50 further calls went into it; the renamed file stayed at 3001 lines.
-  - **Not run in a cluster:** the Fluent Bit sidecar together with the rotation (it ran with `maxSizeMB=0`), the Vector sidecar and Falco, a store such as VictoriaLogs.
+  - **Not run in a cluster:** the Vector sidecar and Falco.
+
+**Delivery to VictoriaLogs (2026-12-13, a Talos cluster with 3 control-plane nodes and workers, the chart 0.12.4 with the image `ghcr.io/zystem/hsmgate:v0.12.4`, a namespace made for it):** `audit.file=true`, `audit.stdout=false`, `audit.maxSizeMB=1`, `audit.maxFiles=2` and `fluentbit.enabled=true` with the output of the example above (`Host` the Service of a VictoriaLogs v1.53.0 in another namespace, `json_date_key false`, and `extra_fields=test_run=...` to find the lines). A Job in the cluster made 9002 calls of the client `demo` (`ok`, `throttled` by its `per_minute: 120`, and one `forbidden`). Every line was in VictoriaLogs: 9007 lines with 9007 different `request_id` (the calls of a first small run are in it too), by `result` 120 `ok`, 8885 `throttled`, 2 `forbidden`; the lines came with `_msg` the operation, the stream `{client, face}`, `_time` the time of the call and `tls_group`. The file was rotated by the service meanwhile (1 MiB), Fluent Bit logged `handle rotation()` and none of the lines was lost or doubled. Not run: a restart of the pod (the offset is on an `emptyDir`, so the lines are read again), VictoriaLogs down while the lines are written, a store with a login.
 
 ## How it runs
 
