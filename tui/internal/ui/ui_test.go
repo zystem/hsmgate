@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"context"
+	"crypto/fips140"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -651,6 +652,15 @@ func TestCardShareFileIsMadeAndRefusesToOverwrite(t *testing.T) {
 	for _, format := range []card.ShareFormat{card.Strong, card.Compatible} {
 		path := filepath.Join(dir, format.String()+".pbe")
 		r.do(func() { r.app.makeShare(path, "a long password", "a long password", format) })
+		if format == card.Compatible && fips140.Enforced() {
+			// under GODEBUG=fips140=only MD5 is refused: the page says so, and no file is made
+			r.waitFor("MD5", "strong format")
+			if _, err := os.Stat(path); err == nil {
+				t.Fatalf("a compatible file was made under fips140=only: %s", path)
+			}
+			r.key(tcell.KeyEnter, 0)
+			continue
+		}
 		scr := r.waitFor("The share is written to", "key check value of this share", "format")
 		st, err := os.Stat(path)
 		wantSize := int64(88)
@@ -867,6 +877,15 @@ func TestCardShareFormOffersBothFormats(t *testing.T) {
 			dd.SetCurrentOption(i)
 		})
 		r.press(0)
+		if i == 1 && fips140.Enforced() {
+			r.waitFor("MD5", "strong format") // refused under GODEBUG=fips140=only, and no file is made
+			if _, err := os.Stat(path); err == nil {
+				t.Fatalf("a compatible file was made under fips140=only: %s", path)
+			}
+			r.key(tcell.KeyEnter, 0)
+			r.waitFor("signer (1, EC-256)")
+			continue
+		}
 		r.waitFor("The share is written to")
 		if st, err := os.Stat(path); err != nil || st.Size() != size {
 			t.Fatalf("option %d: %v %v", i, err, st)
