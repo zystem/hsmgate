@@ -3,7 +3,9 @@ package card
 import (
 	"bytes"
 	"crypto/elliptic"
+	"crypto/fips140"
 	"crypto/sha1" // #nosec G505 -- the key identifier of PKCS#15 is the SHA-1 of the public key: a name, not a protection
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math/big"
@@ -159,15 +161,26 @@ func (s *Session) GenerateKey(g GenSpec) (id byte, request, keyID []byte, err er
 	return id, request, keyID, nil
 }
 
-// requestKeyID makes the identifier of a key from the request that the card answered: the SHA-1 of the public point (EC) or of the RSAPublicKey (RSA).
+// keyIDOf is the identifier of a key made from its public part: the SHA-1 of it, as PKCS#15 and the card manager of the vendor do (a name, not a protection). A process that runs
+// with GODEBUG=fips140=only may not use SHA-1 (the standard library stops the program), so there the identifier is the first 20 bytes of the SHA-256 of the same bytes: as long,
+// as unique, and a name just the same, but not the one the other tools would make from the key.
+func keyIDOf(pub []byte) []byte {
+	if fips140.Enforced() {
+		h := sha256.Sum256(pub)
+		return h[:20]
+	}
+	h := sha1.Sum(pub) // #nosec G401 -- an identifier
+	return h[:]
+}
+
+// requestKeyID makes the identifier of a key from the request that the card answered: of the public point (EC) or of the RSAPublicKey (RSA), see keyIDOf.
 func requestKeyID(req []byte) ([]byte, error) {
 	pk := find(req, 0x7F49)
 	if pk == nil {
 		return nil, errors.New("no public key in the answer of the card")
 	}
 	if pt := find(pk, 0x86); pt != nil {
-		h := sha1.Sum(pt) // #nosec G401 -- an identifier
-		return h[:], nil
+		return keyIDOf(pt), nil
 	}
 	n, e := find(pk, 0x81), find(pk, 0x82)
 	if n == nil || e == nil {
@@ -177,8 +190,7 @@ func requestKeyID(req []byte) ([]byte, error) {
 		n = append([]byte{0}, n...)
 	}
 	rsaPub := der(0x30, append(der(0x02, n), der(0x02, e)...))
-	h := sha1.Sum(rsaPub) // #nosec G401
-	return h[:], nil
+	return keyIDOf(rsaPub), nil
 }
 
 // prkdFor is the description of a private key as the card manager writes it: the label, the identifier and usage, and the size.

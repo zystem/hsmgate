@@ -2,7 +2,9 @@ package card
 
 import (
 	"bytes"
+	"crypto/fips140"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -12,7 +14,16 @@ import (
 func TestShareKeyIsEVPBytesToKey(t *testing.T) {
 	defer func(c int) { kdfCount = c }(kdfCount)
 	kdfCount = 1
-	key, iv := shareKey([]byte("pw"), []byte("12345678"))
+	key, iv, err := shareKey([]byte("pw"), []byte("12345678"))
+	if fips140.Enforced() { // the process refuses MD5: the compatible format must say so and not stop the program
+		if !errors.Is(err, ErrMD5NotAllowed) {
+			t.Fatalf("under fips140=only: %v, want ErrMD5NotAllowed", err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := strings.ToUpper(hex.EncodeToString(key)); got != "B55A2901D68927617F9C2F962AD9302BD0DC8B99FC2C9678CB2AF0C6246CBDB1" {
 		t.Errorf("key %s", got)
 	}
@@ -28,6 +39,17 @@ func TestShareFileRoundTripInBothFormats(t *testing.T) {
 			share, err := NewShare(nil)
 			if err != nil || len(share) != ShareLen {
 				t.Fatal(err)
+			}
+			if format == Compatible && fips140.Enforced() {
+				// MD5 is refused under GODEBUG=fips140=only: making and opening the compatible format must say so, not stop the program
+				if _, err := EncryptShare(format, share, []byte("a password"), nil); !errors.Is(err, ErrMD5NotAllowed) {
+					t.Fatalf("making a compatible file under fips140=only: %v", err)
+				}
+				theirs := append([]byte("Salted__"), make([]byte, 56)...) // the shape of a file of the vendor's tools: 64 bytes
+				if _, err := DecryptShare(theirs, []byte("a password")); !errors.Is(err, ErrMD5NotAllowed) {
+					t.Fatalf("opening a compatible file under fips140=only: %v", err)
+				}
+				return
 			}
 			file, err := EncryptShare(format, share, []byte("a password"), nil)
 			if err != nil {

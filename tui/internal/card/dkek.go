@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/fips140"
 	"crypto/md5" // #nosec G501 -- the compatible share file (OpenSSL's EVP_BytesToKey with MD5) that the card managers of the vendor read; the strong format below is the default
 	"crypto/pbkdf2"
 	"crypto/rand"
@@ -70,8 +71,15 @@ func SetKDFCount(n int) (restore func()) {
 // ErrWrongPassword is what DecryptShare says when the password does not open the file.
 var ErrWrongPassword = errors.New("the password does not open this DKEK share (or the file is not a DKEK share)")
 
+// ErrMD5NotAllowed is what the compatible share format says when the process runs with GODEBUG=fips140=only: its key derivation is made with MD5, which that mode refuses (the
+// standard library would stop the program with a panic). The strong format works there.
+var ErrMD5NotAllowed = errors.New("the compatible share format derives its key with MD5, which GODEBUG=fips140=only does not allow: use the strong format")
+
 // shareKey makes the key (32 bytes) and the initialisation vector (16 bytes) of a share file.
-func shareKey(password, salt []byte) (key, iv []byte) {
+func shareKey(password, salt []byte) (key, iv []byte, err error) {
+	if fips140.Enforced() {
+		return nil, nil, ErrMD5NotAllowed
+	}
 	var prev []byte
 	out := make([]byte, 0, 48)
 	for len(out) < 48 {
@@ -87,7 +95,7 @@ func shareKey(password, salt []byte) (key, iv []byte) {
 		prev = sum[:]
 		out = append(out, sum[:]...)
 	}
-	return out[:32], out[32:48]
+	return out[:32], out[32:48], nil
 }
 
 // NewShare makes a share of random bytes. rnd is where they come from (crypto/rand when nil).
@@ -124,7 +132,10 @@ func encryptCompatible(share, password []byte, rnd io.Reader) ([]byte, error) {
 	if _, err := io.ReadFull(rnd, salt); err != nil {
 		return nil, err
 	}
-	key, iv := shareKey(password, salt)
+	key, iv, err := shareKey(password, salt)
+	if err != nil {
+		return nil, err
+	}
 	blk, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
@@ -141,10 +152,10 @@ func strongKey(password, salt []byte, iter int) ([]byte, error) {
 }
 
 func encryptStrong(share, password []byte, rnd io.Reader) ([]byte, error) {
-	hdr := make([]byte, strongHeader)
+	hdr := make([]byte, strongHeader-12) // the magic, the iterations, the salt; the nonce follows it
 	copy(hdr, strongMagic)
 	binary.BigEndian.PutUint32(hdr[8:], uint32(pbkdf2Iter)) // #nosec G115 -- 1 000 000, or a small number in a test
-	if _, err := io.ReadFull(rnd, hdr[12:]); err != nil {   // the salt and the nonce
+	if _, err := io.ReadFull(rnd, hdr[12:]); err != nil {   // the salt
 		return nil, err
 	}
 	key, err := strongKey(password, hdr[12:28], pbkdf2Iter)
@@ -156,11 +167,13 @@ func encryptStrong(share, password []byte, rnd io.Reader) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	gcm, err := cipher.NewGCM(blk)
+	// The nonce is made by the mode itself and put in front of the ciphertext (NewGCMWithRandomNonce: the only way GCM is allowed under GODEBUG=fips140=only); the file is the
+	// same bytes as before: the header, the 12 bytes of the nonce, the ciphertext with its tag.
+	gcm, err := cipher.NewGCMWithRandomNonce(blk)
 	if err != nil {
 		return nil, err
 	}
-	return gcm.Seal(hdr, hdr[28:40], share, hdr[:28]), nil // the header up to the nonce is authenticated
+	return gcm.Seal(hdr, nil, share, hdr), nil // #nosec G407 -- no nonce is passed because the AEAD (NewGCMWithRandomNonce) makes a random one and puts it first; the header is authenticated
 }
 
 // FormatOf says which format a share file is, by what it starts with.
@@ -196,11 +209,11 @@ func DecryptShare(file, password []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	gcm, err := cipher.NewGCM(blk)
+	gcm, err := cipher.NewGCMWithRandomNonce(blk)
 	if err != nil {
 		return nil, err
 	}
-	share, err := gcm.Open(nil, file[28:40], file[40:], file[:28])
+	share, err := gcm.Open(nil, nil, file[28:], file[:28]) // the nonce is the first 12 bytes of file[28:]
 	if err != nil {
 		return nil, ErrWrongPassword // a wrong password and a changed file look the same, as they must
 	}
@@ -208,7 +221,10 @@ func DecryptShare(file, password []byte) ([]byte, error) {
 }
 
 func decryptCompatible(file, password []byte) ([]byte, error) {
-	key, iv := shareKey(password, file[8:16])
+	key, iv, err := shareKey(password, file[8:16])
+	if err != nil {
+		return nil, err
+	}
 	blk, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
