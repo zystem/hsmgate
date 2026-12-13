@@ -79,7 +79,7 @@ clients:
 | `blobgate/store/v1\|` + the name of the store | the secrets of each store, sealed by hsmgate | `BLOBGATE_SEAL_MODE=hsmgate-rows` |
 | `blobgate/backup-key/v1\|` | the key of the database backups, kept in hsmgate | `BLOBGATE_BACKUP_KEY_SEALED` |
 
-These are the defaults of blobgate; each can be changed there (its own documentation names the settings), and `allow:` must then name the new prefix.
+These are the defaults of blobgate. Each prefix can be changed there: `BLOBGATE_HSMGATE_CONTEXT` (the key of the stores), `BLOBGATE_HSMGATE_STORE_CONTEXT` (the secrets of each store) and `BLOBGATE_HSMGATE_BACKUP_CONTEXT` (the key of the backups), as the blobgate project confirmed on 2026-12-13; `allow:` must then name the new prefix.
 
 - **Size.** A value is at most the key's `max_bytes` (8192 by default, [configuration.md](../configuration.md)). The secrets of one store are one value, so a store with very many nodes can exceed it: blobgate then refuses the save with "larger than hsmgate takes". Raise `max_bytes` on the key (up to 1 MiB) if that happens.
 - **Availability.** blobgate waits for hsmgate at its start for up to 2 minutes, and restoring the backups after the loss of its cluster needs hsmgate to answer. Run hsmgate apart from the cluster that blobgate runs in.
