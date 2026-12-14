@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -138,12 +139,13 @@ admin_socket: %s
 tokens:
   - name: soft
     type: soft
-    keys: {vec: %s/vec.hex, m1: %s/m1.hex}
+    keys: {vec: %s/vec.hex, m1: %s/m1.hex, m2: %s/m2.hex}
 keys:
   demo: {versions: [{token: soft, label: m1}], aad: {mode: fixed}}
   demo-ctx: {versions: [{token: soft, label: m1}], aad: {mode: context, allow: ["demo/"]}}
   vec: {versions: [{token: soft, label: vec}], aad: {mode: context, allow: ["cinim/dek/"]}}
   vec-fixed: {versions: [{token: soft, label: vec}], aad: {mode: fixed, fixed: "openbao/seal/v1|bao-seal"}}
+  rot: {versions: [{token: soft, label: m1}], aad: {mode: fixed}}
   small: {versions: [{token: soft, label: m1}], aad: {mode: fixed}, max_bytes: 16}
 clients:
   - name: demo
@@ -153,6 +155,7 @@ clients:
       demo-ctx: {ops: [encrypt, decrypt, rewrap]}
       vec: {ops: [decrypt]}
       vec-fixed: {ops: [decrypt]}
+      rot: {ops: [encrypt, decrypt, rewrap]}
       small: {ops: [encrypt, decrypt]}
   - name: reader
     identity: {cn: reader}
@@ -211,13 +214,21 @@ func makeFixture(dir string, port int, vectors vectorFile) (*fixture, error) {
 	if err := write("m1.hex", []byte(fmt.Sprintf("%x", m1)), 0o400); err != nil {
 		return nil, err
 	}
+	m2 := make([]byte, 32)
+	if _, err := rand.Read(m2); err != nil {
+		return nil, err
+	}
+	m2[0] = m2[0]&0x7f | 0x01
+	if err := write("m2.hex", []byte(fmt.Sprintf("%x", m2)), 0o400); err != nil {
+		return nil, err
+	}
 	if err := write("vec.hex", []byte(vectors.Master.PrivateHex), 0o400); err != nil {
 		return nil, err
 	}
 	f.audit = filepath.Join(dir, "audit.log")
 	f.admin = filepath.Join(dir, "admin.sock")
 	f.cfgPath = filepath.Join(dir, "hsmgate.yaml")
-	f.cfg = fmt.Sprintf(configHead, port, dir, dir, dir, dir, f.admin, dir, dir)
+	f.cfg = fmt.Sprintf(configHead, port, dir, dir, dir, dir, f.admin, dir, dir, dir)
 	return f, f.writeConfig(f.cfg)
 }
 
@@ -227,4 +238,28 @@ func (f *fixture) writeConfig(text string) error {
 
 func (f *fixture) client(name string) *clientConn {
 	return newClient(f, []tls.Certificate{f.certs[name]}, f.pool, 0)
+}
+
+// variant is another instance of the same policy: its own port, audit file and admin
+// socket, and a change of the text. It needs a restart-only setting to differ from the
+// main one (for example the audit file or tls.require_post_quantum).
+type variant struct {
+	cfgPath, audit, admin string
+	port                  int
+}
+
+func (f *fixture) variant(name string, mutate func(text string, v variant) string) (variant, error) {
+	port, err := freePort()
+	if err != nil {
+		return variant{}, err
+	}
+	v := variant{port: port, cfgPath: filepath.Join(f.dir, name+".yaml"), audit: filepath.Join(f.dir, name+"-audit.log"), admin: filepath.Join(f.dir, name+".sock")}
+	text := f.cfg
+	text = strings.Replace(text, fmt.Sprintf("listen: 127.0.0.1:%d", f.port), fmt.Sprintf("listen: 127.0.0.1:%d", port), 1)
+	text = strings.Replace(text, f.audit, v.audit, 1)
+	text = strings.Replace(text, f.admin, v.admin, 1)
+	if mutate != nil {
+		text = mutate(text, v)
+	}
+	return v, os.WriteFile(v.cfgPath, []byte(text), 0o600)
 }

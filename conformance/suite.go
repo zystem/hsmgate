@@ -99,8 +99,10 @@ func (t *T) decrypt(c *clientConn, key, ct, ctx string) reply {
 	return r
 }
 
-func (t *T) auditLine(id string) map[string]any {
-	f, err := os.Open(t.fx.audit)
+func (t *T) auditLine(id string) map[string]any { return t.auditLineIn(t.fx.audit, id) }
+
+func (t *T) auditLineIn(path, id string) map[string]any {
+	f, err := os.Open(path) // #nosec G304 -- the audit file of the fixture
 	t.noErr(err, "open the audit log")
 	defer f.Close()
 	sc := bufio.NewScanner(f)
@@ -367,6 +369,45 @@ func suite() []testcase {
 				t.check(tg != "", "audit line has no tls_group: %v", m)
 			}
 		}},
+		{"audit", "unwritable-log-refuses-and-withholds-the-answer", func(t *T) {
+			v, err := t.fx.variant("nolog", func(text string, v variant) string { return strings.Replace(text, v.audit, "/dev/full", 1) })
+			t.noErr(err, "make the configuration")
+			p, err := launch(t.r.bin, v.cfgPath, t.fx.dir+"/nolog.log", v.port, v.admin)
+			t.noErr(err, "start an instance whose audit log cannot be written")
+			defer p.stop()
+			c := t.fx.client("demo")
+			c.port = v.port
+			r := t.encrypt(c, "demo", plain32, "", nil)
+			t.status(r, 503, "audit log unavailable", "a call while the audit line cannot be written")
+			t.check(r.hdr.Get("X-Hsmgate-Retryable") == "true", "X-Hsmgate-Retryable on 503: %q", r.hdr.Get("X-Hsmgate-Retryable"))
+			t.check(!strings.Contains(r.raw, "ciphertext") && !strings.Contains(r.raw, "vault:"), "the answer holds data although the line was not written: %s", trim(r.raw))
+		}},
+		{"tls", "classical-key-exchange-is-accepted-by-default", func(t *T) {
+			c := newClientCurves(t.fx, []tls.Certificate{t.fx.certs["demo"]}, t.fx.pool, 0, []tls.CurveID{tls.X25519})
+			r := t.encrypt(c, "demo", plain32, "", map[string]string{"X-Request-Id": "tls-classical"})
+			t.status(r, 200, "", "a client that offers X25519 only")
+			t.check(t.auditLine("tls-classical")["tls_group"] == "X25519", "tls_group: %v", t.auditLine("tls-classical")["tls_group"])
+		}},
+		{"tls", "require-post-quantum", func(t *T) {
+			v, err := t.fx.variant("pq", func(text string, _ variant) string {
+				return strings.Replace(text, "ca.pem\naudit:", "ca.pem\n  require_post_quantum: true\naudit:", 1)
+			})
+			t.noErr(err, "make the configuration")
+			p, err := launch(t.r.bin, v.cfgPath, t.fx.dir+"/pq.log", v.port, v.admin)
+			t.noErr(err, "start an instance with tls.require_post_quantum")
+			defer p.stop()
+			demo := []tls.Certificate{t.fx.certs["demo"]}
+			classical := newClientCurves(t.fx, demo, t.fx.pool, 0, []tls.CurveID{tls.X25519, tls.CurveP256})
+			classical.port = v.port
+			_, err = classical.do(http.MethodGet, "/v1/sys/health", nil, nil)
+			t.check(err != nil, "a client that offers no hybrid key exchange got an answer")
+			hybrid := newClientCurves(t.fx, demo, t.fx.pool, 0, []tls.CurveID{tls.X25519MLKEM768})
+			hybrid.port = v.port
+			r := t.encrypt(hybrid, "demo", plain32, "", map[string]string{"X-Request-Id": "pq-hybrid"})
+			t.status(r, 200, "", "a client that offers X25519MLKEM768")
+			line := t.auditLineIn(v.audit, "pq-hybrid")
+			t.check(line["tls_group"] == "X25519MLKEM768", "tls_group: %v", line["tls_group"])
+		}},
 		{"admin", "status-and-no-metrics", func(t *T) {
 			r, err := adminGet(t.fx.admin, "/status")
 			t.noErr(err, "admin status")
@@ -389,6 +430,50 @@ func suite() []testcase {
 		}},
 		{"config", "check-refuses-a-duplicate-key-name", func(t *T) {
 			t.checkConfig(strings.Replace(t.fx.cfg, "keys:\n  demo:", "keys:\n  demo-ctx: {versions: [{token: soft, label: m1}], aad: {mode: fixed}}\n  demo:", 1), false)
+		}},
+		{"reload", "rotation-adds-a-version-and-old-texts-open", func(t *T) {
+			c := t.fx.client("demo")
+			old := t.encrypt(c, "rot", plain32, "", nil)
+			t.status(old, 200, "", "encrypt under version 1")
+			oldCT, _ := old.data()["ciphertext"].(string)
+			t.check(strings.HasPrefix(oldCT, "vault:v1:"), "before the rotation: %q", trim(oldCT))
+			rotated := strings.Replace(t.fx.cfg, "rot: {versions: [{token: soft, label: m1}]", "rot: {versions: [{token: soft, label: m1}, {token: soft, label: m2}]", 1)
+			t.noErr(t.fx.writeConfig(rotated), "write the rotated configuration")
+			t.r.hup(t)
+			var nw reply
+			t.waitStatus(func() reply {
+				nw = t.encrypt(c, "rot", plain32, "", nil)
+				if ct, _ := nw.data()["ciphertext"].(string); !strings.HasPrefix(ct, "vault:v2:") {
+					return reply{status: 599, raw: nw.raw}
+				}
+				return nw
+			}, 200, "encrypt under version 2 after the reload")
+			newCT, _ := nw.data()["ciphertext"].(string)
+			t.check(nw.data()["key_version"] == float64(2), "key_version after the rotation: %v", nw.data()["key_version"])
+			d := t.decrypt(c, "rot", oldCT, "")
+			t.status(d, 200, "", "a text of version 1 after the rotation")
+			t.check(d.data()["plaintext"] == b64(plain32), "version 1 plaintext differs")
+			d = t.decrypt(c, "rot", newCT, "")
+			t.status(d, 200, "", "a text of version 2")
+			rw, err := c.op(http.MethodPut, "rewrap", "rot", map[string]any{"ciphertext": oldCT}, nil)
+			t.noErr(err, "rewrap")
+			t.status(rw, 200, "", "rewrap of a version 1 text")
+			rct, _ := rw.data()["ciphertext"].(string)
+			t.check(strings.HasPrefix(rct, "vault:v2:") && rw.data()["key_version"] == float64(2), "rewrap to the latest: %q %v", trim(rct), rw.data()["key_version"])
+			t.status(t.decrypt(c, "rot", rct, ""), 200, "", "the rewrapped text")
+			ki, err := c.do(http.MethodGet, "/v1/transit/keys/rot", nil, nil)
+			t.noErr(err, "keys")
+			ks, _ := ki.data()["keys"].(map[string]any)
+			t.check(ki.data()["latest_version"] == float64(2) && ks["1"] != nil && ks["2"] != nil, "key information after the rotation: %s", ki.raw)
+			t.noErr(t.fx.writeConfig(t.fx.cfg), "restore the configuration")
+			t.r.hup(t)
+			t.waitStatus(func() reply {
+				r := t.encrypt(c, "rot", plain32, "", nil)
+				if ct, _ := r.data()["ciphertext"].(string); !strings.HasPrefix(ct, "vault:v1:") {
+					return reply{status: 599, raw: r.raw}
+				}
+				return r
+			}, 200, "back to version 1 after the file is restored")
 		}},
 		{"reload", "sighup-takes-a-new-file-whole-or-not-at-all", func(t *T) {
 			st := t.fx.client("stranger")
