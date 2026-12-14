@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- **`conformance/`: a black-box suite for the contract of the service**, a module of its own with no dependency. It makes its own certificates, keys and configuration, starts a program with `serve -config`, calls it over TLS, the admin socket and the audit file, and writes JUnit XML (31 tests: Transit, the `ecies2` vectors, audit, `check`, reload; the other faces and the card are not covered yet). CI runs it against the service of each commit and reads the result with a parser. It is the first step of a second implementation of the contract.
+
 ### Fixed
 - **`hsmgate-setup` no longer stops with a panic under `GODEBUG=fips140=only`** when it works with a card. Three places used what that mode forbids: the strong DKEK share file opened GCM with a nonce of its own (now `NewGCMWithRandomNonce`; the bytes of the file are the same, so files made by older versions open and the other way round: checked both ways), the identifier of a new key on the card was made with SHA-1 (there it is the first 20 bytes of the SHA-256 of the same bytes; elsewhere SHA-1 as before, as the card manager makes it), and the compatible share file derives its key with MD5 (there the tool says so and the strong format works; the compatible file cannot be made or opened in that mode). CI now runs the tests of `tui/` under `fips140=on` and `fips140=only`, as it does for the program. Not run: a real card in this mode (the card tests use a simulated one).
 

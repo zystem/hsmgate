@@ -9,6 +9,8 @@ What hsmgate promises to the programs that talk to it, written for a person who 
 | [kubernetes-kms-v2.md](kubernetes-kms-v2.md) | The **Kubernetes KMS v2** gRPC contract, and how a cluster's etcd encryption reaches the card | **Served through the `vault-kubernetes-kms` plugin over Transit**; verified with a real kube-apiserver (k3s, software key) and by an automated simulator test, not yet with a card. A native gRPC face or a bridge of our own is **deliberately not built** (reasons and when to revisit: §3) |
 | [kms-json.md](kms-json.md) | A subset of a widely used cloud key-service JSON API (`GetPublicKey`, `DescribeKey`, `DeriveSharedSecret`: ECDH on the token) as a second face | **Built**, tested with the vendor SDK |
 
+**A black-box suite for these contracts**: [conformance/](../../conformance/README.md) starts a program, calls it over the network and writes JUnit XML. It runs against hsmgate in CI and is meant to run against any other implementation. It covers the Transit face, the sealed-format vectors, the audit line, the admin socket, `check` and reload; the other faces are not covered yet (its README lists what).
+
 Words: **must**, **must not**, **should**, **may** are used in the sense of RFC 2119. "The service" is a running `hsmgate`; "a client" is whatever the policy of the service calls a client; "the token" is the PKCS#11 device (or the software key in tests).
 
 The design notes and the records of what was tried live next to these pages: [../transit-face.md](../transit-face.md), [../operations.md](../operations.md), [../threat-model.md](../threat-model.md), [../audit-2026-10.md](../audit-2026-10.md).
