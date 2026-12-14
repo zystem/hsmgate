@@ -1,6 +1,6 @@
 name: Packages
 
-# The deb, the rpm and the AppImage are built (packaging/build.sh) and then installed and used in clean containers: the account and the directories, the quick setup (by itself on a terminal, with
+# The deb, the rpm and the AppImage are built (tools/pkgbuild) and then installed and used in clean containers: the account and the directories, the quick setup (by itself on a terminal, with
 # HSMGATE_SETUP_AUTO=1, or not at all), the service as its own user, a client sealing and opening a text, and what removal keeps. The release workflow builds the same files from the same script.
 on:
   pull_request:
@@ -29,7 +29,7 @@ jobs:
         # appimagetool needs the file(1) command, which the Go image does not have
         run: |
           apt-get update -qq && apt-get install -y -qq --no-install-recommends file
-          sh packaging/build.sh 0.0.0
+          go run ./tools/pkgbuild 0.0.0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packages

@@ -33,7 +33,7 @@ func TestRealModulePublicKey(t *testing.T) {
 }
 
 // With a PIN file (HSMGATE_P11_PIN_FILE): login once and ECDH on the token against a software ECDH. The PIN is read here and never printed. On the real card this costs
-// one login; a refused PIN costs one of its 3 tries, so use SoftHSM2 in CI (tools/softhsm-test.sh).
+// one login; a refused PIN costs one of its 3 tries, so use SoftHSM2 in CI (tools/softhsmtest).
 func TestRealModuleDerive(t *testing.T) {
 	mod, id, pinFile := os.Getenv("HSMGATE_P11_MODULE"), os.Getenv("HSMGATE_P11_KEY_ID"), os.Getenv("HSMGATE_P11_PIN_FILE")
 	if mod == "" || id == "" || pinFile == "" {

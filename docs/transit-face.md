@@ -55,7 +55,7 @@ the PIN comes from `pin_file` (one try: at start, or when the card is first seen
 Unix socket paths are limited to ~108 bytes (use a short path).
 
 Checked (2026-10-19): unit tests with a software token module (PIN tried once, relogin, token out, wrong label); the real SmartCard-HSM through OpenSC read-only (`HSMGATE_P11_MODULE=... HSMGATE_P11_KEY_ID=... go test -run RealModule ./internal/backend`)
-and a running hsmgate on the card **with no PIN**: `keys/k` gives the card's key and `token_state: locked`, `encrypt` works, `decrypt` answers 503 retryable. **Run by the owner (2026-10-19)**: `tools/card-decrypt-test.sh` on the SmartCard-HSM: PIN file read by hsmgate once, `encrypt` then `decrypt` through the login and ECDH on the card gave the plaintext back (about 0.05 s for the decrypt call), a wrong context answered 400, the audit shows the three calls and no secrets. **Not run**: SoftHSM2 (not installed here), an unplugged card, a refused PIN on the card.
+and a running hsmgate on the card **with no PIN**: `keys/k` gives the card's key and `token_state: locked`, `encrypt` works, `decrypt` answers 503 retryable. **Run by the owner (2026-10-19)**: `tools/carddecrypt` on the SmartCard-HSM: PIN file read by hsmgate once, `encrypt` then `decrypt` through the login and ECDH on the card gave the plaintext back (about 0.05 s for the decrypt call), a wrong context answered 400, the audit shows the three calls and no secrets. **Not run**: SoftHSM2 (not installed here), an unplugged card, a refused PIN on the card.
 
 ## Verified against vault-kubernetes-kms (2026-10-19)
 

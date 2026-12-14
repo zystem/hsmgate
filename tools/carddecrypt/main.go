@@ -1,0 +1,162 @@
+// Command carddecrypt is a round trip through hsmgate on a real SmartCard-HSM: encrypt (public key only), then decrypt (login, then ECDH on the card).
+//
+//	PIN_FILE=/path/to/pin-file KEY_ID=<CKA_ID hex> TOKEN_LABEL=<label> TOKEN_SERIAL=<serial> go run ./tools/carddecrypt   (from the root of the repository)
+//
+// MODULE (default /usr/lib/x86_64-linux-gnu/opensc-pkcs11.so) and PORT (default 18302) may be set too. The PIN is read by hsmgate itself from the file,
+// tried ONCE; this program never reads or prints it. A refused PIN costs one of the card's 3 tries.
+package main
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+func fail(format string, a ...any) {
+	fmt.Fprintf(os.Stderr, "FAIL: "+format+"\n", a...)
+	os.Exit(1)
+}
+
+func need(name string) string {
+	v := os.Getenv(name)
+	if v == "" {
+		fail("set %s (see the head of tools/carddecrypt/main.go)", name)
+	}
+	return v
+}
+
+func def(name, d string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return d
+}
+
+// call sends one transit request and returns the status and the body.
+func call(port, op string, body map[string]string) (int, []byte) {
+	b, err := json.Marshal(body)
+	if err != nil {
+		fail("%v", err)
+	}
+	req, err := http.NewRequest(http.MethodPut, fmt.Sprintf("http://localhost:%s/v1/transit/%s/k", port, op), bytes.NewReader(b))
+	if err != nil {
+		fail("%v", err)
+	}
+	resp, err := (&http.Client{Timeout: 60 * time.Second}).Do(req)
+	if err != nil {
+		fail("%s: %v", op, err)
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, out
+}
+
+func main() {
+	pinFile := need("PIN_FILE")
+	module := def("MODULE", "/usr/lib/x86_64-linux-gnu/opensc-pkcs11.so")
+	keyID, label, serial := need("KEY_ID"), need("TOKEN_LABEL"), need("TOKEN_SERIAL")
+	port := def("PORT", "18302")
+	if _, err := os.Stat("go.mod"); err != nil {
+		fail("run it from the root of the repository: go run ./tools/carddecrypt")
+	}
+	t, err := os.MkdirTemp("", "carddecrypt")
+	if err != nil {
+		fail("%v", err)
+	}
+	defer os.RemoveAll(t)
+	bin := filepath.Join(t, "hsmgate")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, "./cmd/hsmgate")
+	build.Stdout, build.Stderr = os.Stdout, os.Stderr
+	if err := build.Run(); err != nil {
+		fail("go build: %v", err)
+	}
+	cfg := filepath.Join(t, "c.yaml")
+	audit := filepath.Join(t, "audit.log")
+	text := fmt.Sprintf(`listen: 127.0.0.1:%s
+insecure_loopback_client: tester
+audit: {file: %s}
+tokens:
+  - {name: card, type: pkcs11, module: %s, token_label: %s, token_serial: "%s", pin_file: %s, keys: {m: %s}}
+keys:
+  k: {versions: [{token: card, label: m}], aad: {mode: context, allow: ["cinim/dek/v1|"]}}
+clients:
+  - {name: tester, identity: {cn: tester}, keys: {k: {ops: [encrypt, decrypt]}}}
+`, port, audit, module, label, serial, pinFile, keyID)
+	if err := os.WriteFile(cfg, []byte(text), 0o600); err != nil {
+		fail("%v", err)
+	}
+
+	errLog, err := os.Create(filepath.Join(t, "err.log"))
+	if err != nil {
+		fail("%v", err)
+	}
+	srv := exec.Command(bin, "serve", "-config", cfg) // #nosec G204 -- the program built above
+	srv.Stderr = errLog
+	if err := srv.Start(); err != nil {
+		fail("start: %v", err)
+	}
+	defer func() { _ = srv.Process.Kill(); _, _ = srv.Process.Wait() }()
+	up := false
+	for i := 0; i < 100 && !up; i++ { // up to 20 s: a card takes its time to open
+		if c, err := net.DialTimeout("tcp", "127.0.0.1:"+port, time.Second); err == nil {
+			c.Close()
+			up = true
+		} else {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	logged, _ := os.ReadFile(errLog.Name())
+	fmt.Print(string(logged))
+	if !up {
+		fail("the service did not listen on port %s", port)
+	}
+
+	b64 := base64.StdEncoding.EncodeToString
+	ctx, plain := b64([]byte("cinim/dek/v1|t1")), b64([]byte("0123456789abcdef"))
+	code, body := call(port, "encrypt", map[string]string{"plaintext": plain, "context": ctx})
+	var enc struct {
+		Data struct {
+			Ciphertext string `json:"ciphertext"`
+			Plaintext  string `json:"plaintext"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &enc); err != nil || code != http.StatusOK || enc.Data.Ciphertext == "" {
+		fail("encrypt answered %d: %s", code, body)
+	}
+	ct := enc.Data.Ciphertext
+	fmt.Printf("encrypt ok: %s...\n", ct[:min(24, len(ct))])
+
+	start := time.Now()
+	code, body = call(port, "decrypt", map[string]string{"ciphertext": ct, "context": ctx})
+	took := time.Since(start)
+	var dec struct {
+		Data struct {
+			Plaintext string `json:"plaintext"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &dec); err != nil || code != http.StatusOK || dec.Data.Plaintext != plain {
+		fail("decrypt FAILED (%d): %s", code, body)
+	}
+	fmt.Printf("decrypt on the card: OK (%.3f s)\n", took.Seconds())
+
+	fmt.Println("wrong context must fail:")
+	code, _ = call(port, "decrypt", map[string]string{"ciphertext": ct, "context": b64([]byte("cinim/dek/v1|t2"))})
+	fmt.Printf("  HTTP %d\n", code)
+	if code == http.StatusOK {
+		fail("a wrong context was accepted")
+	}
+	fmt.Println("audit:")
+	a, _ := os.ReadFile(audit)
+	for _, line := range strings.Split(strings.TrimRight(string(a), "\n"), "\n") {
+		fmt.Println(line[:min(150, len(line))])
+	}
+}
