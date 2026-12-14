@@ -4,12 +4,13 @@ The rule is in [SECURITY.md](../SECURITY.md), "What is supported": the **latest 
 
 | Release | Date | Status |
 |---|---|---|
-| **0.12.4** | 2026-12-12 | supported: the latest |
+| **0.13.0** | 2026-12-14 | supported: the latest. Clients that offer no ALPN protocol are refused from this release ([upgrading.md](upgrading.md)) |
+| 0.12.4 | 2026-12-12 | previous minor: High and Critical fixes only, **until 2027-01-13**; then not supported |
 | 0.12.3 | 2026-12-12 | replaced: update. `sys/health` tells its version only to a client with a verified certificate from 0.12.4 |
 | 0.12.2 | 2026-12-09 | replaced: update. Built with Go 1.26.11 (images 1.27.4): four `net/http` vulnerabilities, fixed from 0.12.3 |
 | 0.12.1 | 2026-12-08 | replaced: update. A reader of the audit on standard output that stops reading hangs every call |
 | 0.12.0 | 2026-12-07 | replaced: update. `hsmgate check` tries the PIN of a `pin_file` on the card |
-| 0.11.0 | 2026-12-01 | previous minor: High and Critical fixes only, **until 2027-01-06**; then not supported |
+| 0.11.0 | 2026-12-01 | High and Critical fixes only, **until 2027-01-06** (the date set when 0.12.0 came out); then not supported |
 | 0.10.2 | 2026-11-29 | High and Critical fixes only, **until 2026-12-31** (the date set when 0.11.0 came out); then not supported |
 | 0.10.1, 0.10.0 | 2026-11-28, 2026-11-27 | replaced: update |
 | 0.9.4 | 2026-11-20 | previous minor: High and Critical fixes only, **until 2026-12-27**; then not supported |
@@ -22,6 +23,6 @@ The rule is in [SECURITY.md](../SECURITY.md), "What is supported": the **latest 
 
 How to read it: while the project is 0.x a minor release may change the configuration or the formats; [upgrading.md](upgrading.md) lists what each one changed, and `hsmgate check -config ...` with the new binary tells whether your file still loads (it needs no PIN). What is sealed in a format that is still supported (`ecies2`, `ecies3`, `ecies4`: every suite is always read, [key-management.md](key-management.md)) stays readable across releases. The old `ecies1` was dropped at 0.4: `rewrap` such texts with 0.3.x first ([upgrading.md](upgrading.md)).
 
-The Helm chart has the version of the release it was made with (`helm install ... --version 0.12.4` starts the image of the same release). Releases, their signatures and their SBOM: [GitHub releases](https://github.com/zystem/hsmgate/releases), [verifying-releases.md](verifying-releases.md).
+The Helm chart has the version of the release it was made with (`helm install ... --version 0.13.0` starts the image of the same release). Releases, their signatures and their SBOM: [GitHub releases](https://github.com/zystem/hsmgate/releases), [verifying-releases.md](verifying-releases.md).
 
 This page is updated by each release ([releasing.md](releasing.md)).
