@@ -110,6 +110,12 @@ func run(dir string, stdin []byte, env []string, name string, args ...string) {
 	}
 }
 
+// buildHelper builds a small static program of the packages into the build directory.
+func buildHelper(buildDir, name, pkg, goarch string) {
+	out := filepath.Join(buildDir, name)
+	run("", nil, []string{"CGO_ENABLED=0", "GOOS=linux", "GOARCH=" + goarch}, "go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w", "-o", out, pkg)
+}
+
 func main() {
 	if len(os.Args) != 2 {
 		fail("usage: go run ./tools/pkgbuild VERSION (for example 0.8.1)")
@@ -129,6 +135,11 @@ func main() {
 	if err := os.MkdirAll(distDir, 0o755); err != nil { // #nosec G301 -- the output directory
 		fail("%v", err)
 	}
+
+	// two small programs of the packages, built here from this repository: AppRun of the AppImage (cmd/apprun) and the installer of the SELinux module
+	// (cmd/hsmgate-selinux). Static, so that they need nothing on the machine; the same flags as every build of the project.
+	buildHelper(buildDir, "apprun", "./cmd/apprun", "amd64")
+	buildHelper(buildDir, "hsmgate-selinux", "./cmd/hsmgate-selinux", arch)
 
 	fmt.Println("== deb and rpm")
 	raw, err := os.ReadFile(nfpmConfig)
@@ -166,7 +177,7 @@ func main() {
 	}{
 		{filepath.Join(buildDir, "hsmgate"), filepath.Join(appdir, "usr/bin/hsmgate"), 0o755},
 		{filepath.Join(buildDir, "hsmgate-setup"), filepath.Join(appdir, "usr/bin/hsmgate-setup"), 0o755},
-		{"packaging/appimage/AppRun", filepath.Join(appdir, "AppRun"), 0o755},
+		{filepath.Join(buildDir, "apprun"), filepath.Join(appdir, "AppRun"), 0o755},
 		{"packaging/appimage/hsmgate.desktop", filepath.Join(appdir, "hsmgate.desktop"), 0o644},
 		{"packaging/appimage/hsmgate.png", filepath.Join(appdir, "hsmgate.png"), 0o644},
 		{"deploy/hsmgate.example.yaml", filepath.Join(doc, "hsmgate.example.yaml"), 0o644},

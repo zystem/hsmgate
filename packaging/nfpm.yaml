@@ -1,4 +1,4 @@
-# deb and rpm of hsmgate, made by nfpm (pinned in tools/pkgbuild). Needs the programs in ${BUILD_DIR} (hsmgate, hsmgate-setup) and the environment VERSION (without the v) and ARCH (amd64).
+# deb and rpm of hsmgate, made by nfpm (pinned in tools/pkgbuild). Needs the programs in ${BUILD_DIR} (hsmgate, hsmgate-setup, and hsmgate-selinux, which tools/pkgbuild builds) and the environment VERSION (without the v) and ARCH (amd64).
 name: hsmgate
 arch: ${ARCH}
 platform: linux
@@ -38,7 +38,7 @@ contents:
   - src: packaging/50-hsmgate.rules
     dst: /usr/share/polkit-1/rules.d/50-hsmgate.rules
     file_info: {mode: 0644}
-  # the SELinux module of the service: the sources and the script that builds and loads them (optional: without it the service runs as unconfined_service_t)
+  # the SELinux module of the service: the sources and the program that builds and loads them (optional: without it the service runs as unconfined_service_t)
   - src: packaging/selinux/hsmgate.te
     dst: /usr/share/hsmgate/selinux/hsmgate.te
     file_info: {mode: 0644}
@@ -51,8 +51,8 @@ contents:
     dst: /usr/share/hsmgate/selinux/hsmgate.if
     file_info: {mode: 0644}
     packager: rpm
-  - src: packaging/selinux/install.sh
-    dst: /usr/share/hsmgate/selinux/install.sh
+  - src: ${BUILD_DIR}/hsmgate-selinux
+    dst: /usr/libexec/hsmgate/selinux-install
     file_info: {mode: 0755}
     packager: rpm
   # the directories are the package's, so that they have the right owner and mode from the first moment (the configuration is read by the service through its group, nobody else)
