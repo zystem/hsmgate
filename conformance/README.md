@@ -30,6 +30,7 @@ ok   transit/roundtrip-fixed-key
 | `-junit` | `conformance.xml` | where the result goes |
 | `-vectors` | `../testdata/vectors/ecies2.json` | the test vectors of the sealed format [ecies2](../docs/specs/ecies2.md) |
 | `-verify FILE` | none | starts nothing: reads a result file and exits 0 only if it is well-formed, counts what it holds, has at least one test and no failure |
+| `-fips` | off | the program is the FIPS build (`hsmgate-linux-amd64-fips`): the configuration gets `require_fips: true` (the usual binary then refuses to start, so the flag is also a check of the build), the vector in `ecies4` (XChaCha20-Poly1305, not approved) must be refused, and a client that offers X25519 only (not offered in FIPS mode) must fail in the handshake. Without the flag the FIPS binary fails exactly these two tests |
 | `-keep` | off | keep the fixture directory (certificates, keys, configuration, `service.log`, `audit.log`) |
 
 **Read the result with a parser, not with `grep`.** A run that stops early leaves a short or missing file and may still exit 0: `-verify` is the check that a consumer (CI, a script) runs after the suite.
@@ -38,7 +39,7 @@ ok   transit/roundtrip-fixed-key
 
 | Group | What |
 |---|---|
-| `tls` | no client certificate, TLS 1.2, a certificate of another CA: the handshake fails; **no ALPN protocol** and an ALPN list with nothing the service speaks are refused, `http/1.1` and `h2` are served (the clients of the suite offer `http/1.1`); a client that offers X25519 only is accepted by default (`tls_group` `X25519`); with `tls.require_post_quantum` (a second instance) a client with no hybrid exchange is refused and one with `X25519MLKEM768` is accepted and audited as such |
+| `tls` | no client certificate, TLS 1.2, a certificate of another CA: the handshake fails; **no ALPN protocol** and an ALPN list with nothing the service speaks are refused, `http/1.1` and `h2` are served (the clients of the suite offer `http/1.1`); a client that offers X25519 only is served (`tls_group` `X25519`), or, with `-fips`, refused in the handshake; with `tls.require_post_quantum` (a second instance) a client with no hybrid exchange is refused and one with `X25519MLKEM768` is accepted and audited as such |
 | `transit` | [the Transit API](../docs/specs/transit.md): health, lookup-self, encrypt/decrypt/rewrap, `PUT` and `POST`, fixed and context keys, the words of every error, size limits, deny by default, unsupported paths, key information, request ids, the rate limit with its headers |
 | `kmsjson` | [the KMS-JSON face](../docs/specs/kms-json.md), served by a second instance of the program with its own configuration (with that face in use every key needs a private key of its own). SigV4 is signed here from the published scheme. Authentication: unsigned, unknown access key, wrong secret, malformed header, unsigned `host`, clock skew (10 minutes refused, 2 accepted), `UNSIGNED-PAYLOAD`, the certificate and the credential of two clients, a call with no certificate. Operations: `GetPublicKey` (DER, the forms of a key id, the identifier in the answer), `DescribeKey`, `ListKeys`, `ListAliases` (only what the client may use), `DeriveSharedSecret` equal to a local ECDH and every refusal (algorithm, a point off the curve, `Recipient`, `DryRun`, an unknown key looking like an ungranted one), the single usage of a key, `Encrypt`/`Decrypt`/`ReEncrypt` and the encryption context, `Sign`/`Verify` (`RAW` and `DIGEST`, checked with the public key), `GenerateMac`/`VerifyMac`, `CreateKey` unsupported, the audit line, and a client with `no_cert` (a third instance) |
 | `vectors` | every valid and invalid text of `testdata/vectors/ecies2.json` through Transit, and the public key and fingerprint of the test key |
@@ -55,9 +56,7 @@ For some refusals the specification gives the kind but not the exact type. Where
 
 Not run: the gRPC and REST faces; the KMS-JSON limits (`ThrottlingException`), locked token (`KeyUnavailableException`), `no_cert` from an address not in `allow_from`, the block after 20 refused signatures, `GenerateRandom`, `GenerateDataKey`, `kmsjson_usage` on a key with two versions, SIGHUP replacing a SigV4 secret; the card (PKCS#11); a locked token; the `limits` (503 `busy`: a software token is too fast to fill the line); the sealed formats `ecies3` and `ecies4` beyond the vectors; the other hybrid TLS groups (`SecP256r1MLKEM768`, `SecP384r1MLKEM1024`); audit rotation and `audit.sync`; the `encrypt`/`decrypt` command line. They are the next additions, each with its test. **A pass of this suite is not a claim that a program is conformant**, only that it keeps what is listed above.
 
-**The FIPS binary does not pass it yet** (`hsmgate-linux-amd64-fips`, run 2026-12-14: two tests fail, as that mode demands: the `ecies4` vector, which is not approved, and a client that offers X25519 only, which is not offered). The suite has no option that expects this.
-
-Run against the released hsmgate v0.13.0 (`hsmgate-linux-amd64`, 2026-12-14, Linux, a software token): all 60 passed.
+Run against the released hsmgate v0.13.0 (2026-12-14, Linux, a software token): all 60 passed with `hsmgate-linux-amd64`, and all 60 with `hsmgate-linux-amd64-fips` and `-fips`; the usual binary with `-fips` does not start (`require_fips`), the FIPS binary without `-fips` fails the two tests above.
 
 ## Ports and files
 

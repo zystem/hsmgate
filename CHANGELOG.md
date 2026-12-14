@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- **`conformance -fips`**: the suite can be run against the FIPS binary. It writes `require_fips: true` into the configuration and expects what the FIPS 140-3 mode forbids to be refused (the `ecies4` text, a client that offers X25519 only). CI runs it against `hsmgate-fips`. Without the flag the FIPS binary fails those two tests; the usual binary with the flag does not start.
 - **`conformance/` covers the KMS-JSON face** (60 tests in all, from 38): SigV4 signed by the suite, every refusal of authentication, `GetPublicKey`, `DescribeKey`, the listings, `DeriveSharedSecret` against a local ECDH, sealing with and without a context, signing, MAC, the audit line, and a client without a certificate. The face runs in a second instance with its own configuration.
 
 ## 0.13.0 — 2026-12-14

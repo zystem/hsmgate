@@ -112,6 +112,7 @@ func main() {
 	out := flag.String("junit", "conformance.xml", "the result file (JUnit XML)")
 	vec := flag.String("vectors", "../testdata/vectors/ecies2.json", "the vectors of the sealed format ecies2")
 	verify := flag.String("verify", "", "read this result file and exit 0 only if it is well-formed, counts what it holds and has no failure (no program is started)")
+	fips := flag.Bool("fips", false, "the program is the FIPS build: its configuration gets require_fips: true, and what the FIPS 140-3 mode forbids (the ecies4 text, a client that offers X25519 only) must be refused; without the flag those are expected to be served")
 	keep := flag.Bool("keep", false, "keep the fixture directory (certificates, keys, configuration, logs of the program)")
 	flag.Parse()
 	if *verify != "" {
@@ -145,7 +146,7 @@ func main() {
 	if err != nil {
 		die(err)
 	}
-	fx, err := makeFixture(dir, port, vectors)
+	fx, err := makeFixture(dir, port, vectors, *fips)
 	if err != nil {
 		die(err)
 	}
@@ -194,7 +195,7 @@ func main() {
 			fmt.Printf("       %s\n", f)
 		}
 	}
-	props := map[string]string{"program": abs, "version": version(abs), "port": itoa(port)}
+	props := map[string]string{"program": abs, "version": version(abs), "port": itoa(port), "fips": fmt.Sprint(*fips)}
 	if err := writeJUnit(*out, "hsmgate-conformance", props, time.Since(started), results); err != nil {
 		die(err)
 	}
