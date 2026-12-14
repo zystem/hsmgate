@@ -123,6 +123,29 @@ jobs:
       - run: cd client && go vet ./... && go test -count=1 ./... && go vet -tags integration ./... && test "$(go list -m all | wc -l)" = 1
       - run: cd client && HSMGATE_BIN="$RUNNER_TEMP/hsmgate" go test -tags integration -count=1 ./...
 
+  conformance:
+    # the black-box suite (conformance/, a module of its own with no dependency) against the real service of this commit; the result is JUnit XML and the file is read back with a parser. The same suite is meant to run against another implementation of the contract (docs/specs/README.md)
+    needs: test
+    runs-on: ubuntu-latest
+    container: golang:1.26.12-bookworm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: tools/retry-net.sh go mod download
+      - run: CGO_ENABLED=1 go build -o "$RUNNER_TEMP/hsmgate" ./cmd/hsmgate
+      - run: cd conformance && go vet ./... && go test -count=1 -race ./... && test "$(go list -m all | wc -l)" = 1
+      - run: cd conformance && ../tools/retry-net.sh go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -checks all ./...
+      - run: cd conformance && ../tools/retry-net.sh go run github.com/securego/gosec/v2/cmd/gosec@v2.29.0 -quiet -exclude=G104 -exclude-generated ./...
+      - run: cd conformance && go run . -bin "$RUNNER_TEMP/hsmgate" -vectors ../testdata/vectors/ecies2.json -junit "$RUNNER_TEMP/conformance.xml"
+      - run: cd conformance && go run . -verify "$RUNNER_TEMP/conformance.xml"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: conformance-junit
+          path: ${{ runner.temp }}/conformance.xml
+
   build:
     needs: test
     runs-on: ubuntu-latest
