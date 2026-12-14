@@ -53,6 +53,7 @@ type fixture struct {
 	ca      *x509.Certificate
 	caKey   *ecdsa.PrivateKey
 	certs   map[string]tls.Certificate
+	secrets map[string][]byte // the SigV4 secrets, as the service reads them (the hexadecimal text is the secret)
 	vectors vectorFile
 }
 
@@ -127,7 +128,7 @@ func issue(ca *x509.Certificate, caKey *ecdsa.PrivateKey, cn string, server bool
 }
 
 // clientNames are the certificates made; "stranger" is in no policy at the start.
-var clientNames = []string{"demo", "reader", "limited", "stranger"}
+var clientNames = []string{"demo", "reader", "limited", "stranger", "sdk", "sdk2"}
 
 const configHead = `listen: 127.0.0.1:%d
 tls:
@@ -175,7 +176,7 @@ const strangerClient = `  - name: stranger
 `
 
 func makeFixture(dir string, port int, vectors vectorFile) (*fixture, error) {
-	f := &fixture{dir: dir, port: port, vectors: vectors, certs: map[string]tls.Certificate{}}
+	f := &fixture{dir: dir, port: port, vectors: vectors, certs: map[string]tls.Certificate{}, secrets: map[string][]byte{}}
 	ca, caKey, err := newCA("conformance CA")
 	if err != nil {
 		return nil, err
@@ -225,6 +226,26 @@ func makeFixture(dir string, port int, vectors vectorFile) (*fixture, error) {
 	if err := write("vec.hex", []byte(vectors.Master.PrivateHex), 0o400); err != nil {
 		return nil, err
 	}
+	for _, n := range []string{"ka", "enc", "encx", "sig", "mac"} {
+		k := make([]byte, 32)
+		if _, err := rand.Read(k); err != nil {
+			return nil, err
+		}
+		k[0] = k[0]&0x7f | 0x01
+		if err := write(n+".hex", []byte(fmt.Sprintf("%x", k)), 0o400); err != nil {
+			return nil, err
+		}
+	}
+	for _, n := range []string{"sdk", "sdk2", "nocert"} {
+		sec := make([]byte, 32)
+		if _, err := rand.Read(sec); err != nil {
+			return nil, err
+		}
+		f.secrets[n] = sec
+		if err := write(n+".secret", []byte(fmt.Sprintf("%x", sec)), 0o600); err != nil {
+			return nil, err
+		}
+	}
 	f.audit = filepath.Join(dir, "audit.log")
 	f.admin = filepath.Join(dir, "admin.sock")
 	f.cfgPath = filepath.Join(dir, "hsmgate.yaml")
@@ -260,6 +281,58 @@ func (f *fixture) variant(name string, mutate func(text string, v variant) strin
 	text = strings.Replace(text, f.admin, v.admin, 1)
 	if mutate != nil {
 		text = mutate(text, v)
+	}
+	return v, os.WriteFile(v.cfgPath, []byte(text), 0o600)
+}
+
+// kmsConfig is the configuration of the instance that serves the KMS-JSON face.
+// With that face in use every key needs a private key of its own, so it is a file
+// of its own with its own keys and no key of the Transit tests.
+const kmsConfig = `listen: 127.0.0.1:%[1]d
+tls:
+  cert: %[2]s/server.pem
+  key: %[2]s/server.key
+  client_ca: %[2]s/ca.pem
+audit: {file: %[3]s}
+admin_socket: %[4]s
+kmsjson: {enabled: true, region: local}
+tokens:
+  - name: soft
+    type: soft
+    keys: {ka: %[2]s/ka.hex, enc: %[2]s/enc.hex, encx: %[2]s/encx.hex, sig: %[2]s/sig.hex, mac: %[2]s/mac.hex}
+keys:
+  ka: {kmsjson: true, versions: [{token: soft, label: ka}], aad: {mode: fixed}}
+  enc: {kmsjson: true, kmsjson_usage: encrypt_decrypt, versions: [{token: soft, label: enc}], aad: {mode: fixed}}
+  encx: {kmsjson: true, kmsjson_usage: encrypt_decrypt, versions: [{token: soft, label: encx}], aad: {mode: context, allow: ["app/"]}}
+  sig: {kmsjson: true, kmsjson_usage: sign_verify, versions: [{token: soft, label: sig}], aad: {mode: fixed}}
+  mac: {kmsjson: true, kmsjson_usage: generate_verify_mac, versions: [{token: soft, label: mac}], aad: {mode: fixed}}
+clients:
+  - name: sdk
+    identity: {cn: sdk}
+    sigv4: {access_key_id: AKIDSDKSDKSDKSDKSDKS, secret_file: %[2]s/sdk.secret}
+    keys:
+      ka: {ops: [derive]}
+      enc: {ops: [encrypt, decrypt]}
+      encx: {ops: [encrypt, decrypt]}
+      sig: {ops: [sign, verify]}
+      mac: {ops: [generate_mac, verify_mac]}
+  - name: sdk2
+    identity: {cn: sdk2}
+    sigv4: {access_key_id: AKIDSDK2SDK2SDK2SDK2, secret_file: %[2]s/sdk2.secret}
+    keys:
+      enc: {ops: [decrypt]}
+`
+
+// kmsVariant makes the configuration of the KMS-JSON instance, with its own port, audit file and admin socket.
+func (f *fixture) kmsVariant(name string, mutate func(string) string) (variant, error) {
+	port, err := freePort()
+	if err != nil {
+		return variant{}, err
+	}
+	v := variant{port: port, cfgPath: filepath.Join(f.dir, name+".yaml"), audit: filepath.Join(f.dir, name+"-audit.log"), admin: filepath.Join(f.dir, name+".sock")}
+	text := fmt.Sprintf(kmsConfig, port, f.dir, v.audit, v.admin)
+	if mutate != nil {
+		text = mutate(text)
 	}
 	return v, os.WriteFile(v.cfgPath, []byte(text), 0o600)
 }
