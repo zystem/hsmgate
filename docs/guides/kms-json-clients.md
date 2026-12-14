@@ -58,6 +58,8 @@ c := kms.New(kms.Options{Region: "local", BaseEndpoint: aws.String("https://hsmg
 
 (`test/kmsjson-sdk` is a working example.)
 
+**The client must offer ALPN** (the service refuses a TLS handshake without it, [upgrading.md](../upgrading.md)). The SDK does when it builds its own HTTP client, for example with `AWS_CA_BUNDLE`. A `HTTPClient` that you build yourself with a `TLSClientConfig` does **not**, because Go then turns HTTP/2 off and sends no protocol list: set `NextProtos: []string{"http/1.1"}` in the `tls.Config`, or `ForceAttemptHTTP2: true` on the `http.Transport`, as `test/kmsjson-sdk` does.
+
 ## OpenBao: seal `awskms` (tried)
 
 ```hcl
@@ -144,6 +146,10 @@ How it was run: a registry (`registry:2`) on the loopback, an image copied into 
 ## Terraform (tried, 1.16.6, provider aws)
 
 The data sources and resources that only use keys work against the face: `data "aws_kms_key"` (`DescribeKey`), `resource "aws_kms_ciphertext"` (`Encrypt`), `data "aws_kms_secrets"` (`Decrypt`), `data "aws_kms_public_key"` (`GetPublicKey`); a second `plan` shows no changes. Provider settings: `endpoints { kms = "https://…" }`, `custom_ca_bundle`, `skip_credentials_validation`, `skip_requesting_account_id`, `skip_metadata_api_check`, `skip_region_validation`. Resources that **make or manage** keys (`aws_kms_key`, `aws_kms_alias`, grants, policies, rotation) do not work: keys here are made in the configuration and on the token.
+
+## Which clients offer ALPN
+
+Checked on 2026-12-14 with a TLS server that only records the ALPN list of the hello (no hsmgate in the path): OpenBao 2.6.1 (`seal "transit"` and `seal "awskms"`, with `AWS_CA_BUNDLE`) `h2`, `http/1.1`; `vault-kubernetes-kms` 1.4.0 `h2`, `http/1.1`; cosign 3.0.2 `awskms://` `h2`, `http/1.1`; AWS SDK v2 for Go 1.49.1 with `AWS_CA_BUNDLE` `h2`, `http/1.1`; AWS provider 6.75.0 (run with OpenTofu 1.13.10, the provider is the one Terraform uses) `h2`, `http/1.1`; `aws` CLI 1.45.28 (botocore 1.43.28) `http/1.1`. The Python SDK of `test/kmsjson-boto3` passes against a service that requires ALPN. **Not checked:** SOPS (the local one, 3.7.3, ignores the endpoint variable), the Node.js and Java SDKs, MongoDB's libmongocrypt, the AWS Encryption SDK for Python, Terraform itself (OpenTofu was run).
 
 ## SDKs and services tried
 

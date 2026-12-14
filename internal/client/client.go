@@ -80,7 +80,7 @@ func New(c Config) (*Client, error) {
 			return nil, fmt.Errorf("plain http is for a loopback address only; %q needs https and a client certificate", u.Hostname())
 		}
 	} else {
-		tc := &tls.Config{MinVersion: tls.VersionTLS13}
+		tc := &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{"http/1.1"}} // the service requires ALPN
 		if c.CAFile != "" {
 			pem, err := os.ReadFile(c.CAFile)
 			if err != nil {

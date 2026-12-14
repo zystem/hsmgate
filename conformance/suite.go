@@ -129,6 +129,27 @@ func suite() []testcase {
 			_, err := c.do(http.MethodGet, "/v1/sys/health", nil, nil)
 			t.check(err != nil, "a client without a certificate got an answer")
 		}},
+		{"tls", "no-alpn-is-refused", func(t *T) {
+			c := newClientProtos(t.fx, []tls.Certificate{t.fx.certs["demo"]}, t.fx.pool, nil)
+			_, err := c.do(http.MethodGet, "/v1/sys/health", nil, nil)
+			t.check(err != nil, "a client that offers no ALPN protocol got an answer")
+		}},
+		{"tls", "an-alpn-list-with-nothing-we-speak-is-refused", func(t *T) {
+			c := newClientProtos(t.fx, []tls.Certificate{t.fx.certs["demo"]}, t.fx.pool, []string{"hsmgate-nonesuch"})
+			_, err := c.do(http.MethodGet, "/v1/sys/health", nil, nil)
+			t.check(err != nil, "a client that offers only an unknown ALPN protocol got an answer")
+		}},
+		{"tls", "http-1.1-and-h2-are-served", func(t *T) {
+			c := newClientProtos(t.fx, []tls.Certificate{t.fx.certs["demo"]}, t.fx.pool, []string{"http/1.1"})
+			r, err := c.do(http.MethodGet, "/v1/sys/health", nil, nil)
+			t.noErr(err, "http/1.1")
+			t.status(r, 200, "", "ALPN http/1.1")
+			c = newClientProtos(t.fx, []tls.Certificate{t.fx.certs["demo"]}, t.fx.pool, []string{"h2", "http/1.1"})
+			c.hc.Transport.(*http.Transport).ForceAttemptHTTP2 = true
+			r, err = c.do(http.MethodGet, "/v1/sys/health", nil, nil)
+			t.noErr(err, "h2")
+			t.status(r, 200, "", "ALPN h2 offered with http/1.1")
+		}},
 		{"tls", "tls-1.2-is-refused", func(t *T) {
 			c := newClient(t.fx, []tls.Certificate{t.fx.certs["demo"]}, t.fx.pool, tls.VersionTLS12)
 			_, err := c.do(http.MethodGet, "/v1/sys/health", nil, nil)

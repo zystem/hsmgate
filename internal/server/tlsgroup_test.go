@@ -69,7 +69,7 @@ func TestTLSGroupInTheAuditAndRequiredPostQuantum(t *testing.T) {
 	}
 	call := func(i int, groups []tls.CurveID) error {
 		f := faces[i]
-		cl := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{good.cert}, CurvePreferences: groups}}}
+		cl := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{NextProtos: []string{"http/1.1"}, RootCAs: pool, Certificates: []tls.Certificate{good.cert}, CurvePreferences: groups}}}
 		req, err := http.NewRequest(f.method, base+f.path, strings.NewReader(f.body))
 		if err != nil {
 			t.Fatal(err)

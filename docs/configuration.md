@@ -11,7 +11,7 @@ The smallest working file is the one `hsmgate dev -dir DIR` writes (`DIR/hsmgate
 | Setting | Default | Meaning |
 |---|---|---|
 | `listen` | **none: set it** (empty means a random port on every interface) | `host:port` to listen on, for example `0.0.0.0:8443`, or `127.0.0.1:8443` for the same machine only |
-| `tls.cert`, `tls.key` | **required** | the certificate of the service and its key (TLS 1.3 is the only version offered). The names a client connects to must be in the certificate |
+| `tls.cert`, `tls.key` | **required** | the certificate of the service and its key (TLS 1.3 is the only version offered; **a client must offer an ALPN protocol**, `http/1.1` or `h2`, or the handshake fails: [upgrading.md](upgrading.md)). The names a client connects to must be in the certificate |
 | `tls.client_ca` | **required** | the CA that signed the certificates of the clients: only those get past the handshake. `hsmgate ca setup` makes all three |
 | `tls.require_post_quantum` | `false` | agree only to the hybrid key exchanges `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`: **a client without ML-KEM can then not connect at all** (OpenSSL before 3.5, and with it `curl` built on it; see below). A reload applies it to new connections: connections already open keep their key exchange until they close (restart to end them). Refused together with `insecure_loopback_client` |
 | `admin_socket` | none: no admin door | a unix socket (mode 0600, a short path: unix sockets allow about 108 bytes) for `hsmgate unlock` and `/status`. Needed for `metrics` and `debug.pprof` |

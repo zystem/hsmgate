@@ -25,12 +25,20 @@ func newClient(f *fixture, certs []tls.Certificate, pool *x509.CertPool, maxVers
 
 // newClientCurves is newClient with the key exchanges the client offers (nil: the defaults of the Go library, which include the hybrid ones).
 func newClientCurves(f *fixture, certs []tls.Certificate, pool *x509.CertPool, maxVersion uint16, curves []tls.CurveID) *clientConn {
-	cfg := &tls.Config{RootCAs: pool, Certificates: certs, MinVersion: tls.VersionTLS12, ServerName: "127.0.0.1", CurvePreferences: curves}
+	// the service requires ALPN: the clients of the suite offer http/1.1 unless a test says otherwise (newClientProtos)
+	cfg := &tls.Config{RootCAs: pool, Certificates: certs, MinVersion: tls.VersionTLS12, ServerName: "127.0.0.1", CurvePreferences: curves, NextProtos: []string{"http/1.1"}}
 	if maxVersion != 0 {
 		cfg.MaxVersion = maxVersion
 	}
 	tr := &http.Transport{TLSClientConfig: cfg, DisableKeepAlives: true}
 	return &clientConn{f: f, port: f.port, hc: &http.Client{Transport: tr, Timeout: 20 * time.Second}}
+}
+
+// newClientProtos is a client with exactly this ALPN list (nil: none at all).
+func newClientProtos(f *fixture, certs []tls.Certificate, pool *x509.CertPool, protos []string) *clientConn {
+	c := newClient(f, certs, pool, 0)
+	c.hc.Transport.(*http.Transport).TLSClientConfig.NextProtos = protos
+	return c
 }
 
 type reply struct {

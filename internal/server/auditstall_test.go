@@ -71,7 +71,7 @@ func TestAStalledAuditReaderRefusesTheCallsInsteadOfHangingThem(t *testing.T) {
 	defer s.HTTP.Close()
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.x)
-	cl := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{good.cert}}}}
+	cl := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{NextProtos: []string{"http/1.1"}, RootCAs: pool, Certificates: []tls.Certificate{good.cert}}}}
 	call := func() (int, time.Duration) {
 		start := time.Now()
 		req, _ := http.NewRequest("PUT", "https://"+l.Addr().String()+"/v1/transit/encrypt/bao-seal", strings.NewReader(`{"plaintext":"`+base64.StdEncoding.EncodeToString([]byte("k"))+`"}`))

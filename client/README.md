@@ -6,7 +6,7 @@ A Go client of the [Transit face](../docs/specs/transit.md) of hsmgate: it seals
 go get github.com/zystem/hsmgate/client@latest
 ```
 
-It is a module of its own (`client/go.mod`), tagged `client/vX.Y.Z`, apart from the releases of the service (`vX.Y.Z`). The two numbers are unrelated: any version of the client works with any service that has the Transit face.
+It is a module of its own (`client/go.mod`), tagged `client/vX.Y.Z`, apart from the releases of the service (`vX.Y.Z`). The two numbers are unrelated, with one exception: **a service that requires ALPN** (the releases after 0.12.4, [upgrading.md](../docs/upgrading.md)) refuses a client **before v0.1.1**, which sends no ALPN protocol. Update the client before the service. From v0.1.1 the client offers `http/1.1` and works with every service that has the Transit face.
 
 ## Use
 
