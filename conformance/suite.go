@@ -353,6 +353,11 @@ func transitSuite() []testcase {
 			for _, v := range t.fx.vectors.Valid {
 				key, ctx := vectorKey(v.AAD)
 				d := t.decrypt(c, key, "vault:v1:"+b64(v.Wrapped), ctx)
+				if t.fx.fips && strings.HasPrefix(v.Wrapped, "ecies4.") {
+					// XChaCha20-Poly1305 is not approved: in FIPS mode that text is refused like a damaged one
+					t.check(d.status == 400 && strings.Contains(d.errors(), "invalid ciphertext: cannot be opened with this key"), "vector %s in FIPS mode must be refused: %d %s", v.Name, d.status, trim(d.raw))
+					continue
+				}
 				want, err := hex.DecodeString(v.PlainHex)
 				t.noErr(err, "vector "+v.Name)
 				t.check(d.status == 200 && d.data()["plaintext"] == base64.StdEncoding.EncodeToString(want), "vector %s: %d %s", v.Name, d.status, trim(d.raw))
@@ -407,8 +412,14 @@ func transitSuite() []testcase {
 			t.check(r.hdr.Get("X-Hsmgate-Retryable") == "true", "X-Hsmgate-Retryable on 503: %q", r.hdr.Get("X-Hsmgate-Retryable"))
 			t.check(!strings.Contains(r.raw, "ciphertext") && !strings.Contains(r.raw, "vault:"), "the answer holds data although the line was not written: %s", trim(r.raw))
 		}},
-		{"tls", "classical-key-exchange-is-accepted-by-default", func(t *T) {
+		{"tls", "x25519-only-client", func(t *T) {
 			c := newClientCurves(t.fx, []tls.Certificate{t.fx.certs["demo"]}, t.fx.pool, 0, []tls.CurveID{tls.X25519})
+			if t.fx.fips {
+				// X25519 alone is not offered in FIPS mode: the handshake fails
+				_, err := c.do(http.MethodGet, "/v1/sys/health", nil, nil)
+				t.check(err != nil, "a client that offers X25519 only got an answer from the FIPS build")
+				return
+			}
 			r := t.encrypt(c, "demo", plain32, "", map[string]string{"X-Request-Id": "tls-classical"})
 			t.status(r, 200, "", "a client that offers X25519 only")
 			t.check(t.auditLine("tls-classical")["tls_group"] == "X25519", "tls_group: %v", t.auditLine("tls-classical")["tls_group"])

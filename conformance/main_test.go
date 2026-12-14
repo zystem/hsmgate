@@ -59,7 +59,7 @@ func TestFixtureFilesHaveTheModesTheProgramDemands(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	f, err := makeFixture(dir, 20123, v)
+	f, err := makeFixture(dir, 20123, v, false)
 	if err != nil {
 		t.Fatal(err)
 	}

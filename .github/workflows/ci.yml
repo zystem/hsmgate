@@ -251,6 +251,12 @@ jobs:
           grep -q "not in FIPS 140-3 mode" /tmp/plain.err
           timeout 3 build/hsmgate-fips serve -config /tmp/c.yaml 2>/tmp/fips.err || [ $? -eq 124 ]
           ! grep -q "require_fips" /tmp/fips.err
+      - name: The black-box suite against the FIPS binary
+        # with -fips the suite writes require_fips into the configuration and expects what that mode forbids (the ecies4 text, a client that offers X25519 only) to be refused; the result is read back with a parser
+        run: |
+          cd conformance
+          go run . -fips -bin "$GITHUB_WORKSPACE/build/hsmgate-fips" -vectors ../testdata/vectors/ecies2.json -junit "$RUNNER_TEMP/conformance-fips.xml"
+          go run . -verify "$RUNNER_TEMP/conformance-fips.xml"
 
   boto3:
     # the KMS-JSON face against the vendor's Python SDK, with the binary the build job made

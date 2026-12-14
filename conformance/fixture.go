@@ -53,6 +53,7 @@ type fixture struct {
 	ca      *x509.Certificate
 	caKey   *ecdsa.PrivateKey
 	certs   map[string]tls.Certificate
+	fips    bool              // the program is the FIPS build: its configuration says require_fips, and what that mode forbids is expected to be refused
 	secrets map[string][]byte // the SigV4 secrets, as the service reads them (the hexadecimal text is the secret)
 	vectors vectorFile
 }
@@ -175,8 +176,8 @@ const strangerClient = `  - name: stranger
       demo: {ops: [encrypt, decrypt]}
 `
 
-func makeFixture(dir string, port int, vectors vectorFile) (*fixture, error) {
-	f := &fixture{dir: dir, port: port, vectors: vectors, certs: map[string]tls.Certificate{}, secrets: map[string][]byte{}}
+func makeFixture(dir string, port int, vectors vectorFile, fips bool) (*fixture, error) {
+	f := &fixture{dir: dir, port: port, vectors: vectors, fips: fips, certs: map[string]tls.Certificate{}, secrets: map[string][]byte{}}
 	ca, caKey, err := newCA("conformance CA")
 	if err != nil {
 		return nil, err
@@ -250,6 +251,9 @@ func makeFixture(dir string, port int, vectors vectorFile) (*fixture, error) {
 	f.admin = filepath.Join(dir, "admin.sock")
 	f.cfgPath = filepath.Join(dir, "hsmgate.yaml")
 	f.cfg = fmt.Sprintf(configHead, port, dir, dir, dir, dir, f.admin, dir, dir, dir)
+	if fips {
+		f.cfg = "require_fips: true\n" + f.cfg
+	}
 	return f, f.writeConfig(f.cfg)
 }
 
@@ -331,6 +335,9 @@ func (f *fixture) kmsVariant(name string, mutate func(string) string) (variant, 
 	}
 	v := variant{port: port, cfgPath: filepath.Join(f.dir, name+".yaml"), audit: filepath.Join(f.dir, name+"-audit.log"), admin: filepath.Join(f.dir, name+".sock")}
 	text := fmt.Sprintf(kmsConfig, port, f.dir, v.audit, v.admin)
+	if f.fips {
+		text = "require_fips: true\n" + text
+	}
 	if mutate != nil {
 		text = mutate(text)
 	}
