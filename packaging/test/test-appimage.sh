@@ -15,7 +15,6 @@ expect "everything is in the home of the user" test -s /home/tester/.config/hsmg
 # leaves the AppImage and the program running (found on 2026-12-14 on a real machine, where the processes outlived the test).
 setsid runuser -u tester -- env APPIMAGE_EXTRACT_AND_RUN=1 HOME=/home/tester XDG_CONFIG_HOME=/home/tester/.config XDG_STATE_HOME=/home/tester/.state /tmp/hsmgate.AppImage serve -config /home/tester/.config/hsmgate/hsmgate.yaml >/tmp/serve.log 2>&1 &
 SERVICE_PID=$!
-stop_service() { [ -z "${SERVICE_PID:-}" ] || kill -s TERM -- "-$SERVICE_PID" 2>/dev/null || true; SERVICE_PID=; }
 trap stop_service EXIT
 i=0; while ! grep -q "listening on" /tmp/serve.log 2>/dev/null; do i=$((i+1)); [ $i -lt 100 ] || { cat /tmp/serve.log >&2; fail "the service did not start"; }; sleep 0.2; done
 ok "the service listens: $(grep -m1 listening /tmp/serve.log)"

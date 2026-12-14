@@ -33,7 +33,7 @@ auto)
     start_service /etc/hsmgate/hsmgate.yaml hsmgate
     roundtrip /tmp/b.log
     expect "the audit file belongs to the service and has the decisions" sh -c '[ "$(stat -c "%U" /var/log/hsmgate/audit.log)" = "hsmgate" ] && grep -q "\"op\":\"decrypt\".*\"result\":\"ok\"" /var/log/hsmgate/audit.log'
-    kill "$SERVICE_PID" 2>/dev/null || true
+    stop_service
     apt-get remove -y -qq hsmgate >/tmp/r.log 2>&1
     expect "removal says the keys are kept" grep -q "are kept" /tmp/r.log
     apt-get purge -y -qq hsmgate >/tmp/p.log 2>&1

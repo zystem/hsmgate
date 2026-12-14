@@ -30,5 +30,5 @@ expect "the setup did not open the card (a card is checked by the service, not b
 SOFTHSM2_CONF=/var/lib/hsm-test/softhsm2.conf start_service /etc/hsmgate/hsmgate.yaml hsmgate
 # a text sealed and opened below needs one ECDH on the card, so the round trip is the proof that the card was opened with the PIN file
 roundtrip /tmp/b.log
-kill "$SERVICE_PID" 2>/dev/null || true
+stop_service
 echo "PASS (card on SoftHSM2)"
