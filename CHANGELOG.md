@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- **More tests in `conformance/`** (35 in all, from 31): key rotation by reload (texts of version 1 still open, `rewrap`, key information), a service whose audit file cannot be written (503 `audit log unavailable`, no data), and `tls.require_post_quantum` (a client with no hybrid exchange is refused). The suite starts further instances of the program under test for the settings that need a restart.
 - **`conformance/`: a black-box suite for the contract of the service**, a module of its own with no dependency. It makes its own certificates, keys and configuration, starts a program with `serve -config`, calls it over TLS, the admin socket and the audit file, and writes JUnit XML (31 tests: Transit, the `ecies2` vectors, audit, `check`, reload; the other faces and the card are not covered yet). CI runs it against the service of each commit and reads the result with a parser. It is the first step of a second implementation of the contract.
 
 ### Fixed

@@ -14,17 +14,23 @@ import (
 )
 
 type clientConn struct {
-	f  *fixture
-	hc *http.Client
+	f    *fixture
+	hc   *http.Client
+	port int
 }
 
 func newClient(f *fixture, certs []tls.Certificate, pool *x509.CertPool, maxVersion uint16) *clientConn {
-	cfg := &tls.Config{RootCAs: pool, Certificates: certs, MinVersion: tls.VersionTLS12, ServerName: "127.0.0.1"}
+	return newClientCurves(f, certs, pool, maxVersion, nil)
+}
+
+// newClientCurves is newClient with the key exchanges the client offers (nil: the defaults of the Go library, which include the hybrid ones).
+func newClientCurves(f *fixture, certs []tls.Certificate, pool *x509.CertPool, maxVersion uint16, curves []tls.CurveID) *clientConn {
+	cfg := &tls.Config{RootCAs: pool, Certificates: certs, MinVersion: tls.VersionTLS12, ServerName: "127.0.0.1", CurvePreferences: curves}
 	if maxVersion != 0 {
 		cfg.MaxVersion = maxVersion
 	}
 	tr := &http.Transport{TLSClientConfig: cfg, DisableKeepAlives: true}
-	return &clientConn{f: f, hc: &http.Client{Transport: tr, Timeout: 20 * time.Second}}
+	return &clientConn{f: f, port: f.port, hc: &http.Client{Transport: tr, Timeout: 20 * time.Second}}
 }
 
 type reply struct {
@@ -56,7 +62,7 @@ func (r reply) data() map[string]any {
 }
 
 func (c *clientConn) do(method, path string, body []byte, hdr map[string]string) (reply, error) {
-	req, err := http.NewRequestWithContext(context.Background(), method, "https://127.0.0.1:"+itoa(c.f.port)+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(context.Background(), method, "https://127.0.0.1:"+itoa(c.port)+path, bytes.NewReader(body))
 	if err != nil {
 		return reply{}, err
 	}

@@ -20,14 +20,14 @@ import (
 )
 
 type runner struct {
-	bin    string
-	proc   *exec.Cmd
-	fx     *fixture
-	exited chan error
+	bin  string
+	fx   *fixture
+	main *proc
 }
 
+// hup sends SIGHUP to the main instance.
 func (r *runner) hup(t *T) {
-	t.noErr(r.proc.Process.Signal(syscall.SIGHUP), "send SIGHUP")
+	t.noErr(r.main.cmd.Process.Signal(syscall.SIGHUP), "send SIGHUP")
 }
 
 func freePort() (int, error) {
@@ -42,52 +42,59 @@ func freePort() (int, error) {
 	return 0, errors.New("no free port in 20000-29999")
 }
 
-func (r *runner) start() error {
-	logf, err := os.Create(filepath.Join(r.fx.dir, "service.log")) // #nosec G304 -- in the fixture directory
+// proc is one started instance of the program under test.
+type proc struct {
+	cmd    *exec.Cmd
+	exited chan error
+}
+
+// launch starts "bin serve -config cfg" and waits until it listens on port and its admin socket exists.
+func launch(bin, cfg, logPath string, port int, admin string) (*proc, error) {
+	logf, err := os.Create(logPath) // #nosec G304 -- in the fixture directory
 	if err != nil {
-		return err
+		return nil, err
 	}
-	cmd := exec.Command(r.bin, "serve", "-config", r.fx.cfgPath) // #nosec G204 -- the program under test
+	defer logf.Close()
+	cmd := exec.Command(bin, "serve", "-config", cfg) // #nosec G204 -- the program under test
 	cmd.Stdout, cmd.Stderr = logf, logf
 	if err := cmd.Start(); err != nil {
-		return err
+		return nil, err
 	}
-	r.proc = cmd
-	exited := make(chan error, 1)
-	r.exited = exited
-	go func() { exited <- cmd.Wait() }()
+	p := &proc{cmd: cmd, exited: make(chan error, 1)}
+	go func() { p.exited <- cmd.Wait() }()
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
-		case err := <-exited:
-			r.exited = nil
-			return fmt.Errorf("the program under test stopped at start: %v (see %s)", err, logf.Name())
+		case err := <-p.exited:
+			p.exited = nil
+			return nil, fmt.Errorf("the program under test stopped at start: %v (see %s)", err, logPath)
 		default:
 		}
-		if c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", r.fx.port), 200*time.Millisecond); err == nil {
+		if c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 200*time.Millisecond); err == nil {
 			_ = c.Close()
-			if _, err := os.Stat(r.fx.admin); err == nil {
-				return nil
+			if _, err := os.Stat(admin); err == nil {
+				return p, nil
 			}
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return errors.New("the program under test did not listen within 20 s")
+	p.stop()
+	return nil, fmt.Errorf("the program under test did not listen on %d, with its admin socket, within 20 s (see %s)", port, logPath)
 }
 
 // stop ends the one process that was started: SIGTERM, and a kill if it is still there after 5 seconds.
-func (r *runner) stop() {
-	if r.proc == nil || r.proc.Process == nil || r.exited == nil {
+func (p *proc) stop() {
+	if p == nil || p.exited == nil {
 		return
 	}
-	_ = r.proc.Process.Signal(syscall.SIGTERM)
+	_ = p.cmd.Process.Signal(syscall.SIGTERM)
 	select {
-	case <-r.exited:
+	case <-p.exited:
 	case <-time.After(5 * time.Second):
-		_ = r.proc.Process.Kill()
-		<-r.exited
+		_ = p.cmd.Process.Kill()
+		<-p.exited
 	}
-	r.exited = nil
+	p.exited = nil
 }
 
 func version(bin string) string {
@@ -141,8 +148,8 @@ func main() {
 		die(err)
 	}
 	r := &runner{bin: abs, fx: fx}
-	if err := r.start(); err != nil {
-		r.stop()
+	r.main, err = launch(abs, fx.cfgPath, filepath.Join(dir, "service.log"), port, fx.admin)
+	if err != nil {
 		die(err)
 	}
 
@@ -182,7 +189,7 @@ func main() {
 	if *keep {
 		fmt.Printf("fixture kept in %s\n", dir)
 	}
-	r.stop()
+	r.main.stop()
 	if failed > 0 {
 		cleanup()
 		os.Exit(1)

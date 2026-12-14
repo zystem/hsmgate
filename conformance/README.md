@@ -19,10 +19,10 @@ The first command prints one line per test and ends with the count:
 ok   tls/no-client-certificate-is-refused
 ok   transit/roundtrip-fixed-key
 ...
-31 tests, 0 failed; result in /tmp/conformance.xml
+35 tests, 0 failed; result in /tmp/conformance.xml
 ```
 
-(Output cut: 31 lines in all, 2026-12-14.) The exit status is 0 only when every test passed; 1 for a failed test; 2 when the suite could not run (the program did not start, a file could not be read).
+(Output cut: 35 lines in all, 2026-12-14.) The exit status is 0 only when every test passed; 1 for a failed test; 2 when the suite could not run (the program did not start, a file could not be read).
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -38,19 +38,19 @@ ok   transit/roundtrip-fixed-key
 
 | Group | What |
 |---|---|
-| `tls` | no client certificate, TLS 1.2, a certificate of another CA: the handshake fails |
+| `tls` | no client certificate, TLS 1.2, a certificate of another CA: the handshake fails; a client that offers X25519 only is accepted by default (`tls_group` `X25519`); with `tls.require_post_quantum` (a second instance) a client with no hybrid exchange is refused and one with `X25519MLKEM768` is accepted and audited as such |
 | `transit` | [the Transit API](../docs/specs/transit.md): health, lookup-self, encrypt/decrypt/rewrap, `PUT` and `POST`, fixed and context keys, the words of every error, size limits, deny by default, unsupported paths, key information, request ids, the rate limit with its headers |
 | `vectors` | every valid and invalid text of `testdata/vectors/ecies2.json` through Transit, and the public key and fingerprint of the test key |
-| `audit` | a line per decision (ok, refused for context, refused for permission), written before the answer, with client, face, key, operation, result, time, `tls_group` |
+| `audit` | a line per decision (ok, refused for context, refused for permission), written before the answer, with client, face, key, operation, result, time, `tls_group`; a second instance whose audit file cannot be written (`/dev/full`) answers 503 `audit log unavailable`, retryable, with no data |
 | `admin` | `/status` on the admin socket, `/metrics` absent when off |
 | `config` | `check` accepts the fixture and refuses an unknown field, an unknown nested field, two clients with one identity, a context key without `allow`, a duplicate key name |
-| `reload` | `SIGHUP` takes a new file whole (a client added), keeps the old one when the new file is bad, and takes the restored file |
+| `reload` | `SIGHUP` takes a new file whole (a client added), keeps the old one when the new file is bad, and takes the restored file; **rotation**: a second version of a key makes new texts `vault:v2:`, texts of version 1 still open, `rewrap` moves them, key information lists both |
 
 ## What it does not check (yet)
 
-Not run: the KMS-JSON, gRPC and REST faces; the card (PKCS#11); a locked token; the `limits` (503 `busy`); rotation (a second key version); the sealed formats `ecies3` and `ecies4` beyond the vectors; the post-quantum TLS groups and `tls.require_post_quantum`; audit rotation and `audit.sync`; a failing audit log (503); the `encrypt`/`decrypt` command line. They are the next additions, each with its test. **A pass of this suite is not a claim that a program is conformant**, only that it keeps what is listed above.
+Not run: the KMS-JSON, gRPC and REST faces; the card (PKCS#11); a locked token; the `limits` (503 `busy`: a software token is too fast to fill the line); the sealed formats `ecies3` and `ecies4` beyond the vectors; the other hybrid TLS groups (`SecP256r1MLKEM768`, `SecP384r1MLKEM1024`); audit rotation and `audit.sync`; the `encrypt`/`decrypt` command line. They are the next additions, each with its test. **A pass of this suite is not a claim that a program is conformant**, only that it keeps what is listed above.
 
-Run against hsmgate built from this commit (2026-12-14, Linux, a software token): all 31 passed.
+Run against hsmgate built from this commit (2026-12-14, Linux, a software token): all 35 passed.
 
 ## Ports and files
 
