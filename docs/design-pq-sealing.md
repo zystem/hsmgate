@@ -1,6 +1,6 @@
 # Sealing that withstands a quantum computer: a design
 
-**Status: a proposal, written 2026-12-05. Nothing of it is implemented.** The page explains what would be built and why. The format of today is [specs/ecies2.md](specs/ecies2.md).
+**Status: a proposal, written 2026-12-05; variant A chosen by the maintainer on 2026-12-14. Nothing of it is implemented.** The page explains what would be built and why. The format of today is [specs/ecies2.md](specs/ecies2.md).
 
 ## The problem
 
@@ -144,9 +144,16 @@ Later: the same bytes as a data object on the card, read under the PIN, so that 
 - Round trip with the card, through Transit and `vault-kubernetes-kms`.
 - Restore from backup: a second machine with the spare card and the copy of the secret opens the texts.
 
-## To decide
+## Decisions
 
-1. **Is a draft acceptable** for stored data (A)? If not: wait for the RFC, or build B.
-2. **Must the Kubernetes key be protected?** Then B is needed as well.
-3. **The names** `ecies5`, `ecies6`, `pq_secret`, `refuse_older_suites`.
-4. **Who reviews** the envelope and, for B, the key schedule.
+Made by the maintainer on 2026-12-14:
+
+1. **A, HPKE with the hybrid KEM `MLKEM768-P256` of the Go standard library, is the way.** The draft is accepted for stored data, with the safeguard written under "Recommendation": a text sealed once is kept in the repository and must open in every later version, so a change of the final KEM shows in the tests when Go is updated.
+2. **The Kubernetes key is not protected by this** (A does not fit its 1 kB limit). B (`ecies6`) is **not** built; it is revisited only if that need becomes real.
+3. The doubt about the NIST process was weighed: the exchange is a hybrid, so opening a text needs **both** P-256 and ML-KEM to fall. A second independent implementation of the same format is planned as a separate project (`nim-hsm`, hsmgate written again in Nim, not started); it opens the same texts, and each implementation checks the other.
+
+Still open:
+
+1. **The names** `ecies5`, `pq_secret`, `refuse_older_suites` (`ecies6` is not needed now).
+2. **Who reviews** the envelope before data that matters is sealed.
+3. **Whether a European certification** that applies to a deployment names a key exchange it requires; the joint statement of several European agencies of November 2024 was read only through summaries, not as a primary text (2026-12-14).
