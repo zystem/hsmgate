@@ -4,16 +4,16 @@
 
 ## Install
 
-The rpm puts the sources of the module and a script in `/usr/share/hsmgate/selinux/`. Building needs `selinux-policy-devel`.
+The rpm puts the sources of the module in `/usr/share/hsmgate/selinux/` and a program that builds and loads them in `/usr/libexec/hsmgate/selinux-install`. Building needs `selinux-policy-devel`.
 
 ```bash
 sudo dnf install selinux-policy-devel
-sudo /usr/share/hsmgate/selinux/install.sh
+sudo /usr/libexec/hsmgate/selinux-install
 sudo systemctl restart hsmgate      # a card without a pin_file is locked after a restart until: hsmgate unlock
 ps -eZ | grep -w hsmgate
 ```
 
-The script builds `hsmgate.pp`, loads it with `semodule -i` and labels the files (`restorecon`). The last command prints `system_u:system_r:hsmgate_t:s0 … hsmgate`. To take the module away: `sudo /usr/share/hsmgate/selinux/install.sh remove`, then restart the service (until the restart the process shows an `unlabeled_t` context: its domain is gone).
+The program builds `hsmgate.pp`, loads it with `semodule -i` and labels the files (`restorecon`). The last command prints `system_u:system_r:hsmgate_t:s0 … hsmgate`. To take the module away, **stop the service first**: `sudo systemctl stop hsmgate`, `sudo /usr/libexec/hsmgate/selinux-install remove`, `sudo systemctl start hsmgate`. If the module is removed while the service runs, its process keeps an `unlabeled_t` context, systemd is denied the signal to it (`Failed to kill control group … Permission denied`, an `avc: denied { signal }` line), `systemctl restart` fails because the old process still holds the port, and only `kill` by root ends it (seen on AlmaLinux 10.2 on 2026-12-14).
 
 ## What the module allows
 
