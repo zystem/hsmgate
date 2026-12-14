@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **`conformance/` covers the KMS-JSON face** (60 tests in all, from 38): SigV4 signed by the suite, every refusal of authentication, `GetPublicKey`, `DescribeKey`, the listings, `DeriveSharedSecret` against a local ECDH, sealing with and without a context, signing, MAC, the audit line, and a client without a certificate. The face runs in a second instance with its own configuration.
+
 ## 0.13.0 — 2026-12-14
 
 The service requires the client to offer an ALPN protocol; a client that sends none stops working ([upgrading.md](docs/upgrading.md)). No setting changes. The Go client of the Transit face is v0.1.1.

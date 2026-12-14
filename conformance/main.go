@@ -23,6 +23,8 @@ type runner struct {
 	bin  string
 	fx   *fixture
 	main *proc
+	kms  *proc // the instance that serves the KMS-JSON face
+	kmsv variant
 }
 
 // hup sends SIGHUP to the main instance.
@@ -153,6 +155,17 @@ func main() {
 		die(err)
 	}
 
+	r.kmsv, err = fx.kmsVariant("kms", nil)
+	if err != nil {
+		r.main.stop()
+		die(err)
+	}
+	r.kms, err = launch(abs, r.kmsv.cfgPath, filepath.Join(dir, "kms.log"), r.kmsv.port, r.kmsv.admin)
+	if err != nil {
+		r.main.stop()
+		die(err)
+	}
+
 	started := time.Now()
 	var results []result
 	failed := 0
@@ -189,6 +202,7 @@ func main() {
 	if *keep {
 		fmt.Printf("fixture kept in %s\n", dir)
 	}
+	r.kms.stop()
 	r.main.stop()
 	if failed > 0 {
 		cleanup()

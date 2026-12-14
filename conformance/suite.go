@@ -123,6 +123,10 @@ func (t *T) auditLineIn(path, id string) map[string]any {
 }
 
 func suite() []testcase {
+	return append(transitSuite(), kmsSuite()...)
+}
+
+func transitSuite() []testcase {
 	return []testcase{
 		{"tls", "no-client-certificate-is-refused", func(t *T) {
 			c := newClient(t.fx, nil, t.fx.pool, 0)
