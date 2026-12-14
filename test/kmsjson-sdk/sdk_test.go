@@ -137,7 +137,7 @@ clients:
 	defer func() { cmd.Process.Kill(); cmd.Wait() }()
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.x)
-	httpc = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{cli.cert}}}, Timeout: 20 * time.Second}
+	httpc = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{NextProtos: []string{"http/1.1"}, RootCAs: pool, Certificates: []tls.Certificate{cli.cert}}}, Timeout: 20 * time.Second}
 	endpoint = "https://" + addr
 	for i := 0; i < 100; i++ {
 		if c, err := net.Dial("tcp", addr); err == nil {

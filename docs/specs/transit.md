@@ -6,7 +6,7 @@ hsmgate serves the part of the HashiCorp Vault / OpenBao **Transit** API that th
 
 ## 1. Who may call: identity and authorisation
 
-**Transport.** HTTPS, TLS 1.3 only, a client certificate is **required** and must chain to the client CA of the service. A request without one does not get past the handshake. (A development mode serves plain HTTP on a loopback address only, as one fixed client; it is refused on any other address.)
+**Transport.** HTTPS, TLS 1.3 only, a client certificate is **required** and must chain to the client CA of the service. The client must **offer an ALPN protocol** (`http/1.1` or `h2`): a handshake with none fails, with the line `the client offered no ALPN protocol` in the log of the service. A request without one does not get past the handshake. (A development mode serves plain HTTP on a loopback address only, as one fixed client; it is refused on any other address.)
 
 **Identity.** The certificate is mapped to a *client* of the policy by one of: the SHA-256 of the certificate (`sha256`), a URI SAN (`uri`), or the Common Name (`cn`). Each client has exactly one of these; two clients may not share one. The chain is verified again at **every request** against the *current* CA, so replacing the CA or an expired certificate ends access on connections that are already open. A header is never an identity: `X-Vault-Token` (and anything like it) is ignored.
 

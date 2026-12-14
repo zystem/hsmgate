@@ -93,7 +93,7 @@ func TestMutualTLSAndIdentity(t *testing.T) {
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.x)
 	call := func(c *tls.Certificate, maxV uint16) (int, error) {
-		tc := &tls.Config{RootCAs: pool, MaxVersion: maxV}
+		tc := &tls.Config{NextProtos: []string{"http/1.1"}, RootCAs: pool, MaxVersion: maxV}
 		if c != nil {
 			tc.Certificates = []tls.Certificate{*c}
 		}
@@ -120,6 +120,31 @@ func TestMutualTLSAndIdentity(t *testing.T) {
 	}
 	if _, err := call(&good.cert, tls.VersionTLS12); err == nil {
 		t.Error("TLS 1.2 was accepted")
+	}
+	// ALPN is required: a client that offers none is refused, one that offers only what the service does not speak is refused, http/1.1 and h2 are served
+	alpn := func(protos []string, h2 bool) (int, error) {
+		tc := &tls.Config{NextProtos: protos, RootCAs: pool, Certificates: []tls.Certificate{good.cert}}
+		cl := &http.Client{Transport: &http.Transport{TLSClientConfig: tc, ForceAttemptHTTP2: h2}}
+		defer cl.CloseIdleConnections()
+		req, _ := http.NewRequest("PUT", "https://"+l.Addr().String()+"/v1/transit/encrypt/bao-seal", strings.NewReader(`{"plaintext":"`+base64.StdEncoding.EncodeToString([]byte("k"))+`"}`))
+		resp, err := cl.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		resp.Body.Close()
+		return resp.StatusCode, nil
+	}
+	if _, err := alpn(nil, false); err == nil {
+		t.Error("a client that offers no ALPN protocol was served")
+	}
+	if _, err := alpn([]string{"hsmgate-nonesuch"}, false); err == nil || !strings.Contains(err.Error(), "no application protocol") {
+		t.Errorf("a client that offers only an unknown protocol: %v", err)
+	}
+	if st, err := alpn([]string{"http/1.1"}, false); err != nil || st != 200 {
+		t.Errorf("http/1.1: %d %v", st, err)
+	}
+	if st, err := alpn([]string{"h2", "http/1.1"}, true); err != nil || st != 200 {
+		t.Errorf("h2: %d %v", st, err)
 	}
 
 	// a reload without a restart: the stranger is added to the policy
@@ -192,7 +217,7 @@ func TestReplacedCAEndsAnOpenConnection(t *testing.T) {
 	defer s.HTTP.Close()
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.x)
-	cl := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{good.cert}}}} // keep-alive: one connection
+	cl := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{NextProtos: []string{"http/1.1"}, RootCAs: pool, Certificates: []tls.Certificate{good.cert}}}} // keep-alive: one connection
 	reused := false
 	call := func() int {
 		req, _ := http.NewRequest("GET", "https://"+l.Addr().String()+"/v1/transit/keys/bao-seal", nil)
@@ -335,7 +360,7 @@ func TestTheSecondFaceOnTheSameListener(t *testing.T) {
 	defer s.HTTP.Close()
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.x)
-	cl := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{good.cert}}}}
+	cl := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{NextProtos: []string{"http/1.1"}, RootCAs: pool, Certificates: []tls.Certificate{good.cert}}}}
 	base := "https://" + l.Addr().String()
 	kms := func(op, body string, secret string) (int, string) {
 		req, _ := http.NewRequest("POST", base+"/", strings.NewReader(body))
@@ -414,8 +439,8 @@ func TestClientWithoutACertificate(t *testing.T) {
 	defer s.HTTP.Close()
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.x)
-	bare := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}
-	withCert := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{good.cert}}}}
+	bare := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{NextProtos: []string{"http/1.1"}, RootCAs: pool}}}
+	withCert := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{NextProtos: []string{"http/1.1"}, RootCAs: pool, Certificates: []tls.Certificate{good.cert}}}}
 	base := "https://" + l.Addr().String()
 	kms := func(cl *http.Client, akid, secret, op, body string) (int, string) {
 		req, _ := http.NewRequest("POST", base+"/", strings.NewReader(body))

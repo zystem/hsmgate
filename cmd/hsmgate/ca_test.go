@@ -109,8 +109,8 @@ clients: [{name: demo, identity: {cn: demo}, keys: {demo: {ops: [encrypt, decryp
 	if err != nil {
 		t.Fatal(err)
 	}
-	with := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{cert}}}}
-	without := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}
+	with := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{NextProtos: []string{"http/1.1"}, RootCAs: pool, Certificates: []tls.Certificate{cert}}}}
+	without := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{NextProtos: []string{"http/1.1"}, RootCAs: pool}}}
 	base := "https://" + l.Addr().String() + "/v1/transit/"
 	call := func(c *http.Client, op, body string) (int, map[string]any, error) {
 		req, _ := http.NewRequest("PUT", base+op+"/demo", strings.NewReader(body))
@@ -302,7 +302,7 @@ clients: [{name: demo, identity: {cn: demo}, keys: {demo: {ops: [encrypt, decryp
 			if err != nil {
 				t.Fatal(err)
 			}
-			cl := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{cert}}}}
+			cl := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{NextProtos: []string{"http/1.1"}, RootCAs: pool, Certificates: []tls.Certificate{cert}}}}
 			req, _ := http.NewRequest("PUT", "https://"+l.Addr().String()+"/v1/transit/encrypt/demo", strings.NewReader(`{"plaintext":"AA=="}`))
 			req.Header.Set("Content-Type", "application/json")
 			resp, err := cl.Do(req)

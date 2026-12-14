@@ -77,7 +77,7 @@ func TestDevServiceWorks(t *testing.T) {
 	pool := x509.NewCertPool()
 	pem, _ := os.ReadFile(filepath.Join(files, "ca.pem"))
 	pool.AppendCertsFromPEM(pem)
-	hc := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}
+	hc := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{NextProtos: []string{"http/1.1"}, RootCAs: pool}}}
 	if resp, err := hc.Get("https://" + l.Addr().String() + "/v1/transit/keys/demo"); err == nil {
 		resp.Body.Close()
 		t.Errorf("answered a client with no certificate: %d", resp.StatusCode)

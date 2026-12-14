@@ -4,6 +4,16 @@ The latest release is supported, and the previous minor release for 30 days ([SE
 
 General steps: read the notes; run `hsmgate check -config …` with the new binary (it needs no PIN); replace the binary or the image (pin the digest); restart; `hsmgate unlock`; look at the audit log. A configuration that the new version refuses is refused at the start, not at the first request. SIGHUP reloads the configuration without a restart for what a reload may change (not the listener, the admin socket, the audit file, the limits, the enabled faces).
 
+## 0.12.4 to the next release (not released yet)
+
+No setting has to change, but **a client that offers no ALPN protocol is refused**: the handshake fails.
+
+- **What changed.** The service now requires the client to offer at least one ALPN protocol (`http/1.1` or `h2`) in the TLS handshake. Before, a client that offered none was served. A client that offers a list with nothing the service speaks was refused already.
+- **Who is affected.** Programs whose TLS library sends no ALPN: the Go client `github.com/zystem/hsmgate/client` **before v0.1.1**, `hsmgate encrypt`, `decrypt` and `ping` with `-cert` of releases before this one, `openssl s_client` without `-alpn http/1.1`, and a Go program that builds its own `http.Client` with a `TLSClientConfig` and no `ForceAttemptHTTP2`. **Not affected**, because they offer ALPN: `curl`, OpenBao (`seal "transit"` and `seal "awskms"`, 2.6.1), `vault-kubernetes-kms` 1.4.0, cosign 3.0.2, the AWS SDK v2 for Go 1.49.1 with `AWS_CA_BUNDLE`, the AWS provider 6.75.0 of Terraform and OpenTofu, `aws` CLI 1.45 (botocore), gRPC clients (`h2`) and the Python SDK in `test/kmsjson-boto3` (versions and dates in [guides/kms-json-clients.md](guides/kms-json-clients.md)). Not checked: SOPS, the Node.js and Java SDKs, the Nim clients.
+- **How to find who is affected before you upgrade.** The audit log does not show it (a refused handshake never reaches the audit); the log of the service (standard error) shows `http: TLS handshake error from <address>: the client offered no ALPN protocol` for each. Run the new binary on a spare listener first, or read the log after the upgrade.
+- **How to fix a client.** Update the Go client to v0.1.1 or later. For a Go program with its own transport set `ForceAttemptHTTP2: true` on the `http.Transport`, or `NextProtos: []string{"http/1.1"}` in its `tls.Config`. For `openssl s_client` add `-alpn http/1.1`. Other libraries: set the ALPN list to `http/1.1`.
+- **Roll back** by installing the previous release; nothing is written to disk that the old binary cannot read.
+
 ## 0.12.3 to 0.12.4
 
 No setting has to change.

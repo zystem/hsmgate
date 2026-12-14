@@ -85,7 +85,7 @@ func pingTLS(addr, certFile, keyFile, caFile, name string, timeout time.Duration
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(timeout))
-	t := tls.Client(c, &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, ServerName: name, Certificates: []tls.Certificate{pair}})
+	t := tls.Client(c, &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, ServerName: name, Certificates: []tls.Certificate{pair}, NextProtos: []string{"http/1.1"}})
 	if err := t.Handshake(); err != nil {
 		return err
 	}

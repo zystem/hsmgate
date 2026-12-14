@@ -156,7 +156,7 @@ func loadPool(file string) (*x509.CertPool, error) {
 func (c *Client) newHTTP(pool *x509.CertPool) *http.Client {
 	tr := &http.Transport{
 		// MinVersion only: no CurvePreferences, so that the default of Go, with the hybrid exchange that has ML-KEM, is what is offered.
-		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool},
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool, NextProtos: []string{"http/1.1"}}, // the service requires ALPN
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 15 * time.Second,
 		MaxIdleConns:          2,

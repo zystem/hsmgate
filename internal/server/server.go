@@ -9,6 +9,7 @@ import (
 	"crypto/fips140"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -183,7 +184,11 @@ func build(cfg *config.Config, auditOut io.Writer, checkOnly bool) (*Server, err
 	}
 	// the configuration of a connection is taken at its handshake, so a reload applies to the next connection (and requests are judged by the current CA anyway)
 	// (MinVersion and ClientAuth here are the floor if the function ever returned nothing: TLS 1.3 and a verified certificate, or a certificate that is not shown, never less)
-	s.HTTP.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.VerifyClientCertIfGiven, GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+	s.HTTP.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.VerifyClientCertIfGiven, GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+		// ALPN is required: a client that offers none is refused before anything else is looked at. (A client that offers a list with no protocol of ours is refused by the library with the alert no_application_protocol.)
+		if len(h.SupportedProtos) == 0 {
+			return nil, ErrNoALPN
+		}
 		s.mu.RLock()
 		defer s.mu.RUnlock()
 		return s.gen.tlsCfg, nil
@@ -319,6 +324,9 @@ func loadTLS(cfg *config.Config) (*tls.Config, error) {
 	}
 	return t, nil
 }
+
+// ErrNoALPN is what a client that offers no ALPN protocol gets: the handshake fails, and this line is in the log of the service.
+var ErrNoALPN = errors.New("the client offered no ALPN protocol: it must offer http/1.1 (or h2); see docs/troubleshooting.md")
 
 // VerifyDistinct checks that, with a key-service face in use, no two keys of the configuration hold the same public key (and so the same private key) whatever their labels, ids or token
 // names say (audit of 2026-10-21, CR-01; config.distinctKeys does the part that the configuration alone can tell). A holder that does not answer now is skipped here; a pinned
