@@ -29,7 +29,7 @@ auto)
         start_service /etc/hsmgate/hsmgate.yaml hsmgate
     fi
     roundtrip /tmp/b.log
-    [ -z "$SERVICE_PID" ] || kill "$SERVICE_PID" 2>/dev/null || true
+    stop_service
     rpm -e hsmgate >/tmp/r.log 2>&1
     expect "removal keeps the configuration and the authority" sh -c '[ -e /etc/hsmgate/hsmgate.yaml ] && [ -e /etc/hsmgate/ca/ca.key ]'
     ;;

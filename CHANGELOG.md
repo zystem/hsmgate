@@ -7,7 +7,8 @@
 - **`conformance/` covers the KMS-JSON face** (60 tests in all, from 38): SigV4 signed by the suite, every refusal of authentication, `GetPublicKey`, `DescribeKey`, the listings, `DeriveSharedSecret` against a local ECDH, sealing with and without a context, signing, MAC, the audit line, and a client without a certificate. The face runs in a second instance with its own configuration.
 
 ### Fixed
-- **`packaging/test/test-appimage.sh` stops the service it starts**: it killed only `runuser`, and the AppImage and the program went on running (seen on a real machine on 2026-12-14). The service now has a session of its own and is stopped with its whole process group, and the test checks that no process of the test user is left. `lib.sh` (`start_service`, used by the deb and rpm tests) has the same pattern; it is not changed here.
+- **`packaging/test/test-appimage.sh` stops the service it starts**: it killed only `runuser`, and the AppImage and the program went on running (seen on a real machine on 2026-12-14). The service now has a session of its own and is stopped with its whole process group, and the test checks that no process of the test user is left. 
+- **`start_service` of `packaging/test/lib.sh` (the deb, rpm and card tests) had the same fault** when it ran the service as another user: `kill $SERVICE_PID` ended `runuser` and left `hsmgate` running (shown in `debian:13`: one process left, none now). The service now has a session of its own and `stop_service` ends its whole process group and waits for it; the three tests and the AppImage test use it.
 
 ## 0.13.0 — 2026-12-14
 
