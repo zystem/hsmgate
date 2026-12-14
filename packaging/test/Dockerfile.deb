@@ -1,0 +1,6 @@
+# A clean Debian or Ubuntu with Python, for the package tests (run.py builds it). The tests are Python, and a base image has none.
+# Exec form only: every step is one program with its arguments, no shell.
+ARG BASE=debian:13
+FROM ${BASE}
+RUN ["apt-get", "update", "-qq"]
+RUN ["apt-get", "install", "-y", "-qq", "--no-install-recommends", "python3"]

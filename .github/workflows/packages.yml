@@ -52,7 +52,7 @@ jobs:
         with:
           name: packages
           path: dist
-      - run: docker run --rm -v "$PWD/dist:/t:ro" -v "$PWD/packaging/test:/p:ro" ${{ matrix.image }} sh /p/test-deb.sh ${{ matrix.mode }}
+      - run: python3 packaging/test/run.py deb ${{ matrix.image }} ${{ matrix.mode }}
 
   wizard:
     # somebody at a terminal: the quick setup starts by itself during `apt install`
@@ -66,7 +66,7 @@ jobs:
         with:
           name: packages
           path: dist
-      - run: docker run --rm -v "$PWD/dist:/t:ro" -v "$PWD/packaging/test:/p:ro" debian:13 sh /p/test-deb.sh wizard
+      - run: python3 packaging/test/run.py wizard debian:13
 
   card:
     # the card path of the quick setup, on SoftHSM2 (a software token that speaks PKCS#11)
@@ -80,7 +80,7 @@ jobs:
         with:
           name: packages
           path: dist
-      - run: docker run --rm -v "$PWD/dist:/t:ro" -v "$PWD/packaging/test:/p:ro" debian:13 sh /p/test-card.sh
+      - run: python3 packaging/test/run.py card debian:13
 
   rpm:
     needs: build
@@ -97,7 +97,7 @@ jobs:
         with:
           name: packages
           path: dist
-      - run: docker run --rm -v "$PWD/dist:/t:ro" -v "$PWD/packaging/test:/p:ro" fedora:latest sh /p/test-rpm.sh ${{ matrix.mode }}
+      - run: python3 packaging/test/run.py rpm fedora:latest ${{ matrix.mode }}
 
   appimage:
     needs: build
@@ -114,4 +114,4 @@ jobs:
         with:
           name: packages
           path: dist
-      - run: docker run --rm -v "$PWD/dist:/t:ro" -v "$PWD/packaging/test:/p:ro" ${{ matrix.image }} sh /p/test-appimage.sh
+      - run: python3 packaging/test/run.py appimage ${{ matrix.image }}
