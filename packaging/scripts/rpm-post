@@ -1,0 +1,2 @@
+# After the files are unpacked: everything is done by hsmgate-maint (see cmd/hsmgate-maint). The argument is the number of installed copies (1 on a first installation).
+/usr/libexec/hsmgate/hsmgate-maint postinst "$@"

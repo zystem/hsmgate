@@ -1,0 +1,3 @@
+# Before the files go ($1 is 0 on a removal, 1 on an upgrade). The note that the keys are kept is printed here: after the removal hsmgate-maint is gone.
+/usr/libexec/hsmgate/hsmgate-maint prerm "$@"
+/usr/libexec/hsmgate/hsmgate-maint postrm "$@"

@@ -1,4 +1,4 @@
-# deb and rpm of hsmgate, made by nfpm (pinned in tools/pkgbuild). Needs the programs in ${BUILD_DIR} (hsmgate, hsmgate-setup, and hsmgate-selinux, which tools/pkgbuild builds) and the environment VERSION (without the v) and ARCH (amd64).
+# deb and rpm of hsmgate, made by nfpm (pinned in tools/pkgbuild). Needs the programs in ${BUILD_DIR} (hsmgate, hsmgate-setup, and hsmgate-maint and hsmgate-selinux, which tools/pkgbuild builds) and the environment VERSION (without the v) and ARCH (amd64).
 name: hsmgate
 arch: ${ARCH}
 platform: linux
@@ -34,6 +34,10 @@ contents:
     dst: /lib/systemd/system/hsmgate.service
     file_info: {mode: 0644}
     packager: deb
+  - src: ${BUILD_DIR}/hsmgate-maint
+    dst: /usr/libexec/hsmgate/hsmgate-maint
+    file_info: {mode: 0755}
+    packager: rpm
   # pcscd lets the service account use the reader (polkit; the default rule allows a session on the console only)
   - src: packaging/50-hsmgate.rules
     dst: /usr/share/polkit-1/rules.d/50-hsmgate.rules
@@ -73,20 +77,27 @@ contents:
   - src: LICENSE
     dst: /usr/share/doc/hsmgate/copyright
 
-scripts:
-  preinstall: packaging/scripts/preinstall.sh
-  postinstall: packaging/scripts/postinstall.sh
-  preremove: packaging/scripts/preremove.sh
-  postremove: packaging/scripts/postremove.sh
-
+# The maintainer scripts are the program hsmgate-maint (cmd/hsmgate-maint, built by tools/pkgbuild). The deb carries it as its four scripts: dpkg runs any
+# executable, and the program finds its phase by its own name. The rpm runs a scriptlet with /bin/sh as it is written, so its scriptlets are lines that call
+# the program (packaging/scripts/rpm-*); only the first, which runs before the files are there, makes the account itself.
 overrides:
   deb:
+    scripts:
+      preinstall: ${BUILD_DIR}/hsmgate-maint
+      postinstall: ${BUILD_DIR}/hsmgate-maint
+      preremove: ${BUILD_DIR}/hsmgate-maint
+      postremove: ${BUILD_DIR}/hsmgate-maint
     depends:
       - libc6
     recommends:
       - pcscd
       - opensc
   rpm:
+    scripts:
+      preinstall: packaging/scripts/rpm-pre
+      postinstall: packaging/scripts/rpm-post
+      preremove: packaging/scripts/rpm-preun
+      postremove: packaging/scripts/rpm-postun
     depends:
       - glibc
     recommends:

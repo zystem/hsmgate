@@ -1,0 +1,2 @@
+# After the files went: systemd forgets the unit.
+systemctl daemon-reload >/dev/null 2>&1 || :
