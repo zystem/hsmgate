@@ -28,7 +28,8 @@ def systemd_runs_the_service():
 
 def plain(run, rpm):
     run.command("dnf install", ["dnf", "install", "-y", "-q", rpm], log="/tmp/a.log")
-    run.check("the account hsmgate exists", user_exists("hsmgate"))
+    pw = [l for l in read("/etc/passwd").splitlines() if l.startswith("hsmgate:")]
+    run.check("the account hsmgate is a system account with no login and no home", bool(pw) and pw[0].endswith(":/nonexistent:/usr/sbin/nologin"), "\n".join(pw))
     run.check("/etc/hsmgate is root:hsmgate 0750", owner_mode("/etc/hsmgate") == "root:hsmgate 750")
     run.check("no configuration was made", not os.path.exists("/etc/hsmgate/hsmgate.yaml"))
     run.run("hsmgate runs", ["hsmgate", "version"])
@@ -56,6 +57,7 @@ def auto(run, rpm):
         if svc:
             svc.stop()
     run.command("rpm -e", ["rpm", "-e", "hsmgate"], log="/tmp/r.log")
+    run.check("removal says the keys are kept", "are kept" in read("/tmp/r.log"), read("/tmp/r.log"))
     run.check("removal keeps the configuration and the authority", os.path.exists(cfg) and os.path.exists("/etc/hsmgate/ca/ca.key"))
 
 

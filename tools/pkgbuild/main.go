@@ -136,10 +136,11 @@ func main() {
 		fail("%v", err)
 	}
 
-	// two small programs of the packages, built here from this repository: AppRun of the AppImage (cmd/apprun) and the installer of the SELinux module
-	// (cmd/hsmgate-selinux). Static, so that they need nothing on the machine; the same flags as every build of the project.
+	// small programs of the packages, built here from this repository: AppRun of the AppImage (cmd/apprun), the installer of the SELinux module
+	// (cmd/hsmgate-selinux) and the maintainer scripts of the deb and the rpm (cmd/hsmgate-maint). Static, so that they need nothing on the machine; the same flags as every build of the project.
 	buildHelper(buildDir, "apprun", "./cmd/apprun", "amd64")
 	buildHelper(buildDir, "hsmgate-selinux", "./cmd/hsmgate-selinux", arch)
+	buildHelper(buildDir, "hsmgate-maint", "./cmd/hsmgate-maint", arch)
 
 	fmt.Println("== deb and rpm")
 	raw, err := os.ReadFile(nfpmConfig)

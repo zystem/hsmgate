@@ -69,15 +69,15 @@ func TestTroubleshootingMessagesAreReal(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, m := range []struct{ text, file string }{
-		{"installed, not configured. Run 'sudo hsmgate-setup'", "../../../packaging/scripts/postinstall.sh"},
-		{"the automatic setup did not finish", "../../../packaging/scripts/postinstall.sh"},
+		{"installed, not configured. Run 'sudo hsmgate-setup'", "../../../cmd/hsmgate-maint/main.go"},
+		{"the automatic setup did not finish", "../../../cmd/hsmgate-maint/main.go"},
 		{"needs a terminal; for an unattended setup use -auto", "main.go"},
 		{"hsmgate-setup is not installed", "../../../cmd/hsmgate/setup.go"},
 		{"does not write over one", "../../internal/setup/setup.go"},
 		{"not saved, the service would refuse it", "../../internal/store/save.go"},
 		{"the certificates were not made", "../../internal/setup/setup.go"},
 		{"hsmgate check does not accept what was written", "../../internal/setup/setup.go"},
-		{"The running service still has the old program", "../../../packaging/scripts/postinstall.sh"},
+		{"The running service still has the old program", "../../../cmd/hsmgate-maint/main.go"},
 	} {
 		src, err := os.ReadFile(m.file)
 		if err != nil {

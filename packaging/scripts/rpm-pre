@@ -1,0 +1,4 @@
+# The account the service runs as (the same as the deb gets from hsmgate-maint preinst: a system account with no login and no home; it owns the keys and the audit log).
+# These two lines are shell because rpm runs a scriptlet with /bin/sh as it is written in the package, and this one runs BEFORE the files, hsmgate-maint among them, are there.
+getent group hsmgate >/dev/null || groupadd --system hsmgate
+getent passwd hsmgate >/dev/null || useradd --system --gid hsmgate --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin --comment "hsmgate service" hsmgate
