@@ -33,10 +33,7 @@ jobs:
       - run: go test -race -coverprofile=cover.out $(go list ./... | grep -v /tools/)
       - run: go test -race ./tools/...
       - name: Statement coverage must stay at 80% or more
-        run: |
-          total=$(go tool cover -func=cover.out | awk '/^total:/ {gsub("%","",$3); print $3}')
-          echo "statement coverage: ${total}%"
-          awk -v t="$total" 'BEGIN { exit (t >= 80) ? 0 : 1 }'
+        run: go run ./tools/ci coverage -min 80
       - run: retry-net go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
   static:
@@ -71,11 +68,7 @@ jobs:
       - run: cd tui && GODEBUG=fips140=on go test -count=1 ./...
       - run: cd tui && GODEBUG=fips140=only go test -count=1 ./...
       - name: Statement coverage of the tool must stay at 60% or more
-        run: |
-          cd tui
-          total=$(go tool cover -func=cover.out | awk '/^total:/ {gsub("%","",$3); print $3}')
-          echo "statement coverage: ${total}%"
-          awk -v t="$total" 'BEGIN { exit (t >= 60) ? 0 : 1 }'
+        run: go run ./tools/ci coverage -min 60 -dir tui
       - run: cd tui && retry-net go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
       - run: cd tui && retry-net go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -checks all ./...
       - run: cd tui && retry-net go run github.com/securego/gosec/v2/cmd/gosec@v2.29.0 -quiet -exclude=G104 -exclude-generated ./...
@@ -166,30 +159,19 @@ jobs:
       - run: go build -buildvcs=false -o /usr/local/bin/retry-net ./tools/retrynet
       - run: retry-net go mod download
       - run: cd tui && retry-net go mod download
+      # tools/ci build: the same build command line as before, the checks of the file (position independent, BIND_NOW, and for the FIPS variant its build information) done by the program itself, and the file run once with `version`
       - name: Build
         env:
           VERSION: ${{ inputs.version || 'dev' }}
-        run: |
-          mkdir -p build
-          CGO_ENABLED=1 go build -buildmode=pie -trimpath -buildvcs=false -ldflags "-s -w -linkmode=external -extldflags '-Wl,-z,relro,-z,now' -X main.version=${VERSION}" -o build/hsmgate ./cmd/hsmgate
-          readelf -h build/hsmgate | grep -q "DYN" && readelf -d build/hsmgate | grep -q "BIND_NOW"
-          build/hsmgate version
+        run: go run ./tools/ci build -kind hsmgate
       - name: Build the setup tool (tui/, a module of its own; no cgo, so it is a static program)
         env:
           VERSION: ${{ inputs.version || 'dev' }}
-        run: |
-          cd tui
-          CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=${VERSION}" -o ../build/hsmgate-setup ./cmd/hsmgate-setup
-          ../build/hsmgate-setup -version
+        run: go run ./tools/ci build -kind hsmgate-setup
       - name: Build the FIPS variant (the frozen Go cryptographic module, fips140=on by default)
         env:
           VERSION: ${{ inputs.version || 'dev' }}
-        run: |
-          CGO_ENABLED=1 GOFIPS140=v1.0.0 go build -buildmode=pie -trimpath -buildvcs=false -ldflags "-s -w -linkmode=external -extldflags '-Wl,-z,relro,-z,now' -X main.version=${VERSION}" -o build/hsmgate-fips ./cmd/hsmgate
-          readelf -h build/hsmgate-fips | grep -q "DYN" && readelf -d build/hsmgate-fips | grep -q "BIND_NOW"
-          go version -m build/hsmgate-fips | grep -q "DefaultGODEBUG=fips140=on"
-          go version -m build/hsmgate-fips | grep -q "GOFIPS140=v1.0.0"
-          build/hsmgate-fips version
+        run: go run ./tools/ci build -kind hsmgate-fips
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hsmgate-linux-amd64
@@ -212,19 +194,15 @@ jobs:
       - run: go build -buildvcs=false -o /usr/local/bin/retry-net ./tools/retrynet
       - run: retry-net go mod download
       - run: cd tui && retry-net go mod download
-      - name: Build both programs
-        run: |
-          test "$(uname -m)" = aarch64
-          mkdir -p build
-          CGO_ENABLED=1 go build -buildmode=pie -trimpath -buildvcs=false -ldflags "-s -w -linkmode=external -extldflags '-Wl,-z,relro,-z,now'" -o build/hsmgate ./cmd/hsmgate
-          readelf -h build/hsmgate | grep -q "AArch64"
-          build/hsmgate version
-          cd tui && CGO_ENABLED=0 go build -trimpath -buildvcs=false -o ../build/hsmgate-setup ./cmd/hsmgate-setup
-          ../build/hsmgate-setup -version
-      - name: Tests of the program and of the tool
-        run: |
-          go test $(go list ./... | grep -v /tools/)
-          cd tui && go test ./...
+      - name: Build the program (it must be a program for arm64, built on arm64)
+        run: go run ./tools/ci build -kind hsmgate -version dev -expect-arch arm64
+      - name: Build the setup tool
+        run: go run ./tools/ci build -kind hsmgate-setup -version dev -expect-arch arm64
+      - name: Tests of the program
+        run: go run ./tools/ci gotest
+      - name: Tests of the tool
+        working-directory: tui
+        run: go test ./...
 
   fips:
     # the tests with the Go cryptographic module in FIPS 140-3 mode; the FIPS binary starts with require_fips and the usual one refuses to
@@ -245,29 +223,14 @@ jobs:
           name: hsmgate-linux-amd64
           path: build
       - name: The binaries and require_fips
-        run: |
-          chmod +x build/hsmgate build/hsmgate-fips
-          printf '%s' "$(printf '07%.0s' $(seq 32))" > /tmp/k.hex && chmod 600 /tmp/k.hex
-          cat > /tmp/c.yaml <<'EOF'
-          listen: 127.0.0.1:18444
-          insecure_loopback_client: app
-          require_fips: true
-          tokens: [{name: soft, type: soft, keys: {m1: /tmp/k.hex}}]
-          keys:
-            seal: {versions: [{token: soft, label: m1}], aad: {mode: fixed}}
-          clients:
-            - {name: app, identity: {cn: app}, keys: {seal: {ops: [encrypt, decrypt]}}}
-          EOF
-          if build/hsmgate serve -config /tmp/c.yaml 2>/tmp/plain.err; then echo "the usual binary started under require_fips"; exit 1; fi
-          grep -q "not in FIPS 140-3 mode" /tmp/plain.err
-          timeout 3 build/hsmgate-fips serve -config /tmp/c.yaml 2>/tmp/fips.err || [ $? -eq 124 ]
-          ! grep -q "require_fips" /tmp/fips.err
+        run: go run ./tools/ci fipscheck
       - name: The black-box suite against the FIPS binary
         # with -fips the suite writes require_fips into the configuration and expects what that mode forbids (the ecies4 text, a client that offers X25519 only) to be refused; the result is read back with a parser
-        run: |
-          cd conformance
-          go run . -fips -bin "$GITHUB_WORKSPACE/build/hsmgate-fips" -vectors ../testdata/vectors/ecies2.json -junit "$RUNNER_TEMP/conformance-fips.xml"
-          go run . -verify "$RUNNER_TEMP/conformance-fips.xml"
+        working-directory: conformance
+        run: go run . -fips -bin "$GITHUB_WORKSPACE/build/hsmgate-fips" -vectors ../testdata/vectors/ecies2.json -junit "$RUNNER_TEMP/conformance-fips.xml"
+      - name: The result of the FIPS run is read back with a parser
+        working-directory: conformance
+        run: go run . -verify "$RUNNER_TEMP/conformance-fips.xml"
 
   boto3:
     # the KMS-JSON face against the vendor's Python SDK, with the binary the build job made
@@ -285,10 +248,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: chmod +x build/hsmgate
-      - run: |
-          python -m venv /tmp/venv
-          /tmp/venv/bin/pip install --retries 10 -q --require-hashes -r test/kmsjson-boto3/requirements.txt
-          /tmp/venv/bin/python test/kmsjson-boto3/test_boto3.py build/hsmgate
+      - run: python -m venv /tmp/venv
+      - run: /tmp/venv/bin/pip install --retries 10 -q --require-hashes -r test/kmsjson-boto3/requirements.txt
+      - run: /tmp/venv/bin/python test/kmsjson-boto3/test_boto3.py build/hsmgate
 
   selinux:
     # the SELinux module of the service compiles against the policy of a Red Hat family distribution (compile only: loading it needs a machine with SELinux, which is run by hand, docs/selinux.md)
@@ -299,10 +261,10 @@ jobs:
         with:
           persist-credentials: false
       - run: dnf install -y -q --setopt=retries=10 selinux-policy-devel make
-      - run: |
-          mkdir /tmp/pol && cp packaging/selinux/hsmgate.te packaging/selinux/hsmgate.fc packaging/selinux/hsmgate.if /tmp/pol/
-          make -C /tmp/pol -f /usr/share/selinux/devel/Makefile hsmgate.pp
-          test -s /tmp/pol/hsmgate.pp
+      - run: mkdir /tmp/pol
+      - run: cp packaging/selinux/hsmgate.te packaging/selinux/hsmgate.fc packaging/selinux/hsmgate.if /tmp/pol/
+      - run: make -C /tmp/pol -f /usr/share/selinux/devel/Makefile hsmgate.pp
+      - run: test -s /tmp/pol/hsmgate.pp
 
   chart:
     # the Helm chart: lint, the templates with the variants of the values, and their schema (kubeconform, strict)
@@ -312,22 +274,10 @@ jobs:
         with:
           persist-credentials: false
       - name: kubeconform
-        run: |
-          curl -fsSL --retry 5 --retry-all-errors -o /tmp/kc.tgz https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
-          echo "9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  /tmp/kc.tgz" | sha256sum -c -
-          tar -xzf /tmp/kc.tgz -C /tmp kubeconform
+        run: go run ./tools/ci fetch -url https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz -sha256 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883 -extract kubeconform -to /tmp
+      # tools/ci helmcheck: lint; the values that must be refused (no TLS Secret and none made; an Ingress without its host); and four variants of the values rendered and checked with kubeconform
       - name: Lint and render
-        run: |
-          c=deploy/helm/hsmgate
-          helm lint --strict "$c"
-          ! helm template t "$c" --set tls.generate.enabled=false 2>/dev/null     # no TLS Secret and none made: refused
-          ! helm template t "$c" --set ingress.enabled=true 2>/dev/null           # the host of the Ingress is required
-          for args in "" "--set tls.existingSecret=hsmgate-tls" \
-            "--set audit.persistence.enabled=true --set networkPolicy.enabled=true --set ingress.enabled=true --set ingress.host=hsmgate.example.com" \
-            "--set softToken.generate=false --set softToken.existingSecret=mine --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000"; do
-            # shellcheck disable=SC2086
-            helm template t "$c" $args | /tmp/kubeconform -strict -summary -kubernetes-version 1.30.0 -
-          done
+        run: go run ./tools/ci helmcheck
 
   image:
     # the Dockerfile builds (nothing is pushed), and the program inside the image, built with the toolchain of the Dockerfile, is checked for known vulnerabilities
@@ -346,11 +296,6 @@ jobs:
           tags: hsmgate:ci
           platforms: linux/amd64
           build-args: VERSION=${{ inputs.version || 'dev' }}
+      - run: go build -buildvcs=false -o "$RUNNER_TEMP/retry-net" ./tools/retrynet
       - name: Known vulnerabilities in the program of the image
-        run: |
-          id=$(docker create hsmgate:ci)
-          docker cp "$id:/usr/local/bin/hsmgate" /tmp/hsmgate-image
-          docker rm "$id" > /dev/null
-          go version -m /tmp/hsmgate-image | head -1
-          go build -buildvcs=false -o "$RUNNER_TEMP/retry-net" ./tools/retrynet
-          "$RUNNER_TEMP/retry-net" go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -mode=binary /tmp/hsmgate-image
+        run: go run ./tools/ci imagevuln -image hsmgate:ci -retry-net "$RUNNER_TEMP/retry-net"

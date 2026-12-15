@@ -19,9 +19,6 @@ jobs:
     runs-on: ubuntu-latest
     container: golang:1.27.5-bookworm
     timeout-minutes: 340
-    defaults:
-      run:
-        shell: bash   # the image's default is sh, which has no pipefail
     permissions:
       contents: read
       issues: write   # a failed scheduled run opens an issue
@@ -35,18 +32,10 @@ jobs:
       - name: Build
         run: CGO_ENABLED=1 go build -o hsmgate ./cmd/hsmgate
       - name: Soak
-        run: |
-          set -o pipefail
-          go run ./tools/soak -bin ./hsmgate -duration "$DURATION" -out soak-out 2>&1 | tee soak-out.log
+        run: go run ./tools/ci tee soak-out.log go run ./tools/soak -bin ./hsmgate -duration "$DURATION" -out soak-out
       - name: Summary
         if: always()
-        run: |
-          {
-            echo '### Soak'
-            echo '```'
-            sed -n '/^[0-9]* rounds,/,$p' soak-out.log | head -40
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: go run ./tools/ci soaksummary
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -60,6 +49,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          apt-get update -qq && apt-get install -y -qq --no-install-recommends gh >/dev/null 2>&1 || true
-          command -v gh >/dev/null && gh issue create --repo "$GITHUB_REPOSITORY" --title "Soak failed" --body "The weekly soak run failed: $RUN (the samples, the heap profiles and the report are in the artifact 'soak')." || echo "gh is not available in the image; see $RUN"
+        run: go run ./tools/ci soakissue
