@@ -95,36 +95,15 @@ func Transient(err error) bool {
 
 // New checks the settings and makes the client. It does not call the service.
 func New(cfg Config) (*Client, error) {
-	if cfg.URL == "" {
-		return nil, errors.New("hsmgate client: URL is not set")
-	}
-	if cfg.Key == "" {
-		return nil, errors.New("hsmgate client: Key is not set")
-	}
-	u, err := url.Parse(cfg.URL)
-	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return nil, fmt.Errorf("hsmgate client: URL is not an address of the form https://host:port: %q", cfg.URL)
-	}
-	if u.Scheme == "http" && !loopback(u.Hostname()) {
-		return nil, errors.New("hsmgate client: URL: plain http is accepted for a loopback address only; use https with a client certificate")
+	u, err := checkURL(cfg)
+	if err != nil {
+		return nil, err
 	}
 	c := &Client{cfg: cfg, base: strings.TrimRight(cfg.URL, "/"), recheck: time.Second}
 	var pool *x509.CertPool
 	if u.Scheme == "https" {
-		if cfg.CertFile == "" || cfg.KeyFile == "" {
-			return nil, errors.New("hsmgate client: CertFile and KeyFile are not set: hsmgate answers clients with a certificate only")
-		}
-		// read again when the files change, so that a renewed certificate is used by the next connection without a restart
-		if c.certs, err = newCertSource(cfg.CertFile, cfg.KeyFile); err != nil {
-			return nil, fmt.Errorf("the client certificate of hsmgate: %w", err)
-		}
-		if cfg.CAFile != "" {
-			if c.caStamp, err = stampOf(cfg.CAFile); err != nil {
-				return nil, fmt.Errorf("hsmgate client: CAFile: %w", err)
-			}
-			if pool, err = loadPool(cfg.CAFile); err != nil {
-				return nil, err
-			}
+		if pool, err = c.loadTLS(cfg); err != nil {
+			return nil, err
 		}
 	}
 	if cfg.Tries <= 0 {
@@ -139,6 +118,43 @@ func New(cfg Config) (*Client, error) {
 	c.cfg = cfg
 	c.hc = c.newHTTP(pool)
 	return c, nil
+}
+
+// checkURL checks the address and the key of the settings and returns the parsed address.
+func checkURL(cfg Config) (*url.URL, error) {
+	if cfg.URL == "" {
+		return nil, errors.New("hsmgate client: URL is not set")
+	}
+	if cfg.Key == "" {
+		return nil, errors.New("hsmgate client: Key is not set")
+	}
+	u, err := url.Parse(cfg.URL)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return nil, fmt.Errorf("hsmgate client: URL is not an address of the form https://host:port: %q", cfg.URL)
+	}
+	if u.Scheme == "http" && !loopback(u.Hostname()) {
+		return nil, errors.New("hsmgate client: URL: plain http is accepted for a loopback address only; use https with a client certificate")
+	}
+	return u, nil
+}
+
+// loadTLS reads the client certificate (and again when its files change, so that a renewed certificate is used by the next connection without a restart)
+// and the authority, if one is named.
+func (c *Client) loadTLS(cfg Config) (*x509.CertPool, error) {
+	if cfg.CertFile == "" || cfg.KeyFile == "" {
+		return nil, errors.New("hsmgate client: CertFile and KeyFile are not set: hsmgate answers clients with a certificate only")
+	}
+	var err error
+	if c.certs, err = newCertSource(cfg.CertFile, cfg.KeyFile); err != nil {
+		return nil, fmt.Errorf("the client certificate of hsmgate: %w", err)
+	}
+	if cfg.CAFile == "" {
+		return nil, nil
+	}
+	if c.caStamp, err = stampOf(cfg.CAFile); err != nil {
+		return nil, fmt.Errorf("hsmgate client: CAFile: %w", err)
+	}
+	return loadPool(cfg.CAFile)
 }
 
 func loadPool(file string) (*x509.CertPool, error) {
@@ -295,7 +311,7 @@ func (c *Client) once(parent context.Context, method, target string, raw []byte)
 		// the call did not get an answer: the service may be down or restarting, so try again; the text names no secret (the URL has none)
 		return answer{}, parent.Err() == nil, &Error{Messages: []string{err.Error()}, Retryable: parent.Err() == nil}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }() // the answer was read; a failed close changes nothing
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
 	if err != nil {
 		return answer{}, parent.Err() == nil, &Error{Messages: []string{"reading the answer: " + err.Error()}, Retryable: parent.Err() == nil}
