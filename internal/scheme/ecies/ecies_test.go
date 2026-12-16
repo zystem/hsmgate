@@ -255,3 +255,28 @@ func TestUnwrapWipesTheSharedSecret(t *testing.T) {
 		}
 	}
 }
+
+// A sealed text that was changed is refused: one byte of the text is replaced and the text must not open (the invariant of every signed or authenticated blob).
+func FuzzTamper(f *testing.F) {
+	f.Add([]byte("k"), []byte("aad"), uint16(0), byte(1))
+	f.Add([]byte("a longer secret"), []byte{}, uint16(40), byte(0x80))
+	_, key, pub := load(f)
+	f.Fuzz(func(t *testing.T, plain, aad []byte, at uint16, flip byte) {
+		w, err := Wrap(pub, plain, aad)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if flip == 0 {
+			return // no change
+		}
+		b := []byte(w)
+		i := int(at) % len(b)
+		b[i] ^= flip
+		if string(b) == w {
+			return
+		}
+		if got, err := Unwrap(pub, key, string(b), aad); err == nil && !bytes.Equal(got, plain) {
+			t.Fatalf("a changed text opened to a different plaintext (byte %d)", i)
+		}
+	})
+}

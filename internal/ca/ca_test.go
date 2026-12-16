@@ -397,3 +397,21 @@ func TestLoadReadsASEC1Key(t *testing.T) {
 		t.Errorf("a P-384 key: %v", err)
 	}
 }
+
+// An authority key is read only when it is an ECDSA P-256 key; nothing else comes back, and nothing panics.
+func FuzzParseKey(f *testing.F) {
+	k, err := newKey()
+	if err != nil {
+		f.Fatal(err)
+	}
+	p8, _ := x509.MarshalPKCS8PrivateKey(k)
+	s1, _ := x509.MarshalECPrivateKey(k)
+	f.Add(p8)
+	f.Add(s1)
+	f.Add([]byte{0x30, 0x00})
+	f.Fuzz(func(t *testing.T, der []byte) {
+		if key, err := parseKey(der, "f"); err == nil && (key == nil || key.Curve != elliptic.P256()) {
+			t.Fatalf("accepted %x", der)
+		}
+	})
+}
