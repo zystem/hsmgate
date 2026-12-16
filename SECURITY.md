@@ -4,7 +4,7 @@ hsmgate stands in front of a key token, so a report of a weakness is welcome and
 
 ## Reporting
 
-- Use GitHub's private vulnerability reporting for this repository (Security → Report a vulnerability), or write to the maintainer at the address on the commits (a noreply address is used there; ask for a private channel in a first message that holds no details).
+- Use GitHub's private vulnerability reporting for this repository (Security → Report a vulnerability: https://github.com/zystem/hsmgate/security/advisories/new), or write to the maintainer at the address on the commits (a noreply address is used there; ask for a private channel in a first message that holds no details).
 - Do not put details of an unfixed problem into a public issue.
 - Say what you saw, on which commit, and how to see it again; a failing test is the best report.
 

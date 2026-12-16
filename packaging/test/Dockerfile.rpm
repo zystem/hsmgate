@@ -1,5 +1,5 @@
 # A clean Fedora (or Rocky/Alma) with Python and runuser, for the package tests (run.py builds it). The minimal image has neither on every release.
 # Exec form only: every step is one program with its arguments, no shell.
-ARG BASE=fedora:latest
+ARG BASE=fedora:latest@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
 FROM ${BASE}
 RUN ["dnf", "install", "-y", "-q", "python3", "util-linux"]

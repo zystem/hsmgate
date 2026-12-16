@@ -66,7 +66,7 @@ PCI HSM (v3) is a standard for **payment hardware security modules** and is sati
 | NIST SP 800-57, SP 800-131A | Yes, as guidance | [key-management.md](key-management.md) |
 | OWASP ASVS | In part | section 2 |
 | OpenSSF Best Practices (passing) | Almost; the badge is the owner's to claim | see below |
-| SLSA | Level 1 in effect; level 2 needs signed provenance | see below |
+| SLSA | Build L2 (signed provenance made by GitHub's attestation service); not L3 | see below |
 
 ### OpenSSF Best Practices, level "passing": where the project stands
 

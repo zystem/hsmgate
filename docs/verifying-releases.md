@@ -30,6 +30,14 @@ The same for every other file with its own bundle: `hsmgate-linux-amd64-fips`, `
 gh attestation verify hsmgate-linux-amd64 -R zystem/hsmgate
 ```
 
+**The attestation bundle is also a release asset**, next to each attested file as `NAME.intoto.jsonl` (the binaries, the three packages, the chart and the deploy archive; not the SBOM and the VEX document). The release job downloads the bundle, renames it, and verifies each file against it before it publishes (`go run ./tools/ci attestfiles`); a file that does not verify fails the release. A user can do the same offline:
+
+```
+gh attestation verify hsmgate-linux-amd64 -R zystem/hsmgate --bundle hsmgate-linux-amd64.intoto.jsonl --signer-workflow zystem/hsmgate/.github/workflows/release.yml
+```
+
+The level claimed is SLSA Build L2. **Not run**: the bundles and this command on a real release (the first tag after 2026-12-16 is the test; the releases up to v0.13.0 have no `.intoto.jsonl`, which is why the OpenSSF Scorecard check Signed-Releases is 8 and not 10).
+
 Run on 2026-11-15 on the release v0.9.1: `cosign verify-blob` passed for all 10 files that have a bundle (the three binaries are among them, the three packages, the chart, the archive, the SBOM and the VEX document), `gh attestation verify` passed for the 8 files that have an attestation and answered "Not Found" for the SBOM and the VEX document, `cosign verify` and `gh attestation verify oci://` passed for both images and the chart. Not run: the same for an older release.
 
 Run on 2026-11-19 on the release v0.9.3 (cosign 3.0.2, `gh attestation verify`): `cosign verify-blob` passed for all 10 files that have a bundle, the `.sha256` of the three programs matched, `gh attestation verify` passed for the 8 files that have an attestation, `cosign verify` and `gh attestation verify oci://…` passed for both images (`v0.9.3`, `v0.9.3-fips`), `cosign verify` for the chart and `gh attestation verify` for it, and `govulncheck -mode=binary` found no vulnerability in `hsmgate-linux-amd64` and `hsmgate-setup-linux-amd64`. The tag was signed with the SSH key of the maintainer (`git tag -v`: good signature). The `hsmgate-linux-amd64-fips` binary was not run through `govulncheck`.

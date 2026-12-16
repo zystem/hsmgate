@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var (
@@ -249,4 +250,88 @@ func chartpush(t *tool, args []string) error {
 		return err
 	}
 	return t.show("", nil, "cosign", "sign", "--yes", "ghcr.io/"+owner+"/charts/hsmgate@"+d)
+}
+
+// attested are the files that have a build provenance attestation: the signed ones but the SBOM and the VEX document (they carry the cosign signature only).
+var attested = signed[:len(signed)-2]
+
+const attestTries = 5
+
+var attestWait = 10 * time.Second
+
+// attestfiles: ci attestfiles [-dist dist], with GITHUB_REPOSITORY (OWNER/NAME) in the environment.
+//
+// For each attested file: `gh attestation download` (the bundle, written next to the file as sha256-<digest>.jsonl) renamed to NAME.intoto.jsonl, which the release
+// then carries as an asset, and `gh attestation verify` of the file against that bundle, from this repository and signed by the release workflow. A file whose
+// attestation does not verify fails the release.
+func attestfiles(t *tool, args []string) error {
+	fs := t.flags("attestfiles")
+	dist := fs.String("dist", "dist", "the directory of the release files")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	repo, err := t.need("GITHUB_REPOSITORY")
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, pat := range attested {
+		matches, err := filepath.Glob(filepath.Join(*dist, pat))
+		if err != nil {
+			return err
+		}
+		if len(matches) == 0 {
+			return fmt.Errorf("no file matches %s", filepath.Join(*dist, pat))
+		}
+		for _, f := range matches {
+			if seen[f] {
+				continue
+			}
+			seen[f] = true
+			if err := attestOne(t, *dist, filepath.Base(f), repo); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func attestOne(t *tool, dist, name, repo string) error {
+	sum, err := fileSHA256(filepath.Join(dist, name))
+	if err != nil {
+		return err
+	}
+	// the attestation is made a moment before: the service may not list it yet. Each failure is printed; the verification below is never repeated.
+	for try := 1; ; try++ {
+		err = t.show(dist, nil, "gh", "attestation", "download", name, "-R", repo)
+		if err == nil {
+			break
+		}
+		if try == attestTries {
+			return fmt.Errorf("gh attestation download %s (%d tries): %w", name, try, err)
+		}
+		fmt.Fprintf(t.stderr, "attestation of %s not available yet (try %d of %d): %v\n", name, try, attestTries, err)
+		time.Sleep(attestWait)
+	}
+	bundle := name + ".intoto.jsonl"
+	if err := os.Rename(filepath.Join(dist, "sha256-"+sum+".jsonl"), filepath.Join(dist, bundle)); err != nil {
+		return fmt.Errorf("the attestation bundle of %s: %w", name, err)
+	}
+	if err := t.show(dist, nil, "gh", "attestation", "verify", name, "-R", repo, "--bundle", bundle, "--signer-workflow", repo+"/.github/workflows/release.yml"); err != nil {
+		return fmt.Errorf("gh attestation verify %s: %w", name, err)
+	}
+	return nil
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path) // #nosec G304 -- a file of the release directory
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
