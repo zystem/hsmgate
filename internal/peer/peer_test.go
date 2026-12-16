@@ -44,3 +44,18 @@ func TestFailuresBlockAnAddressForAWindow(t *testing.T) {
 		t.Error("a nil Failures blocked")
 	}
 }
+
+// Whatever a connection calls itself, the address is a plain one: no zone, no IPv4-in-IPv6 form; or it is the zero address.
+func FuzzAddr(f *testing.F) {
+	f.Add("192.0.2.1:443")
+	f.Add("[fe80::1%eth0]:80")
+	f.Add("[::ffff:192.0.2.1]:1")
+	f.Add("")
+	f.Fuzz(func(t *testing.T, remote string) {
+		r := &http.Request{RemoteAddr: remote}
+		a := Addr(r)
+		if a.IsValid() && (a.Zone() != "" || a.Is4In6()) {
+			t.Fatalf("%q gave %v", remote, a)
+		}
+	})
+}

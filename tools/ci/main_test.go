@@ -97,7 +97,7 @@ func TestRealMainCodes(t *testing.T) {
 	if got := realMain([]string{"dco"}, f.tool); got != 1 || !strings.Contains(f.errs.String(), "BASE must be set") {
 		t.Fatalf("an empty setting must stop the program: %d %q", got, f.errs.String())
 	}
-	if len(commands) != 15 {
+	if len(commands) != 16 {
 		t.Fatalf("commands: %d", len(commands))
 	}
 }

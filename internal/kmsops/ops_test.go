@@ -348,3 +348,20 @@ func TestBlobConversionsRefuseWhatDoesNotFit(t *testing.T) {
 		t.Errorf("%d %v", v, err)
 	}
 }
+
+// The blob that MakeBlob writes is read back as it was, and ParseBlob never accepts what has no name, no version or no sealed text.
+func FuzzBlob(f *testing.F) {
+	f.Add("seal", 1, "ecies2.aa.bb.cc", []byte(nil))
+	f.Add("a", 65535, "ecies4.x", []byte("HGK1"))
+	f.Fuzz(func(t *testing.T, name string, ver int, text string, raw []byte) {
+		if name != "" && len(name) < 256 && ver >= 1 && ver < 65536 && strings.HasPrefix(text, "ecies2.") {
+			n, v, x, err := ParseBlob(MakeBlob(name, ver, text))
+			if err == nil && (n != name || v != ver || x != text) {
+				t.Fatalf("read back %q %d %q", n, v, x)
+			}
+		}
+		if n, v, x, err := ParseBlob(raw); err == nil && (n == "" || v < 1 || x == "") {
+			t.Fatalf("accepted %q", raw)
+		}
+	})
+}

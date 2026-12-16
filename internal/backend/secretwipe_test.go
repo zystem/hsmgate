@@ -55,3 +55,21 @@ func TestDecodeKeyClearsTheText(t *testing.T) {
 		}
 	}
 }
+
+// A secret file is read whole when it fits and refused when it does not; never more than max bytes come back.
+func FuzzReadSecret(f *testing.F) {
+	f.Add([]byte("0123456789"), int64(16))
+	f.Add([]byte("0123456789"), int64(4))
+	f.Fuzz(func(t *testing.T, data []byte, max int64) {
+		if max < 0 || max > 1<<16 {
+			return
+		}
+		got, err := readSecret(bytes.NewReader(data), "f", max)
+		if err == nil && (!bytes.Equal(got, data) || int64(len(got)) > max) {
+			t.Fatalf("max %d: read %d bytes of %d", max, len(got), len(data))
+		}
+		if err != nil && int64(len(data)) <= max {
+			t.Fatalf("refused a secret of %d bytes under %d: %v", len(data), max, err)
+		}
+	})
+}
