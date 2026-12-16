@@ -48,12 +48,18 @@ var (
 func TestMain(m *testing.M) { os.Exit(run(m)) }
 
 func run(m *testing.M) int {
+	ok := func(err error) bool { // a step of the set-up: print what failed
+		if err != nil {
+			fmt.Println(err)
+		}
+		return err == nil
+	}
 	workdir, err := os.MkdirTemp("", "kmsrest-sdk")
 	if err != nil {
 		fmt.Println(err)
 		return 1
 	}
-	defer os.RemoveAll(workdir)
+	defer func() { _ = os.RemoveAll(workdir) }() // a temporary directory: not removing it is not a failure of the test
 	f := func(n string) string { return filepath.Join(workdir, n) }
 	bin := f("hsmgate")
 	build := exec.Command("go", "build", "-o", bin, "./cmd/hsmgate")
@@ -69,9 +75,15 @@ func run(m *testing.M) int {
 	der, _ := x509.CreateCertificate(rand.Reader, tpl, tpl, &sk.PublicKey, sk)
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	kb, _ := x509.MarshalECPrivateKey(sk)
-	os.WriteFile(f("srv.pem"), certPEM, 0o600)
-	os.WriteFile(f("srv.key"), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb}), 0o600)
-	os.WriteFile(f("secret"), []byte(secret+"\n"), 0o600)
+	if !ok(os.WriteFile(f("srv.pem"), certPEM, 0o600)) {
+		return 1
+	}
+	if !ok(os.WriteFile(f("srv.key"), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb}), 0o600)) {
+		return 1
+	}
+	if !ok(os.WriteFile(f("secret"), []byte(secret+"\n"), 0o600)) {
+		return 1
+	}
 	// the credential of a second client: a certificate with an RSA key, which the client proves by a signed assertion (the library signs it with PS256 and writes "nbf" and no "iat";
 	// the service checks its subject and its audience)
 	ck, _ := rsa.GenerateKey(rand.Reader, 2048)
@@ -79,14 +91,18 @@ func run(m *testing.M) int {
 	cder, _ := x509.CreateCertificate(rand.Reader, ctpl, ctpl, &ck.PublicKey, ck)
 	certClientPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cder})
 	certClientKey = ck
-	os.WriteFile(f("client.pem"), certClientPEM, 0o600)
+	if !ok(os.WriteFile(f("client.pem"), certClientPEM, 0o600)) {
+		return 1
+	}
 	for i, n := range []string{"k1", "k2", "k3", "k4"} {
-		os.WriteFile(f(n+".hex"), bytes.Repeat([]byte{"0a0b0c0d"[2*i], "0a0b0c0d"[2*i+1]}, 32), 0o600)
+		if !ok(os.WriteFile(f(n+".hex"), bytes.Repeat([]byte{"0a0b0c0d"[2*i], "0a0b0c0d"[2*i+1]}, 32), 0o600)) {
+			return 1
+		}
 	}
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
 	addr = l.Addr().String()
-	l.Close()
-	os.WriteFile(f("hsmgate.yaml"), []byte(fmt.Sprintf(`listen: %s
+	_ = l.Close() // the port was only reserved to find a free one
+	if !ok(os.WriteFile(f("hsmgate.yaml"), []byte(fmt.Sprintf(`listen: %s
 tls: {cert: %s, key: %s, client_ca: %s}
 kmsrest: {enabled: true, tenant: %s, audiences: ["https://%s/%s/oauth2/v2.0/token"]}
 tokens: [{name: soft, type: soft, keys: {m1: %s, m2: %s, m3: %s, m4: %s}}]
@@ -102,20 +118,22 @@ clients:
   - name: sdkcert
     oauth: {client_id: %s, public_key_file: %s, no_cert: true, allow_from: ["127.0.0.1"]}
     keys: {sig: {ops: [sign, verify]}}
-`, addr, f("srv.pem"), f("srv.key"), f("srv.pem"), tenant, addr, tenant, f("k1.hex"), f("k2.hex"), f("k3.hex"), f("k4.hex"), clientID, f("secret"), certClientID, f("client.pem"))), 0o600)
+`, addr, f("srv.pem"), f("srv.key"), f("srv.pem"), tenant, addr, tenant, f("k1.hex"), f("k2.hex"), f("k3.hex"), f("k4.hex"), clientID, f("secret"), certClientID, f("client.pem"))), 0o600)) {
+		return 1
+	}
 	cmd := exec.Command(bin, "serve", "-config", f("hsmgate.yaml"))
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		fmt.Println(err)
 		return 1
 	}
-	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }() // the service is stopped; its exit status is not what the test checks
 	pool := x509.NewCertPool()
 	pool.AppendCertsFromPEM(certPEM)
 	httpc = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}, ForceAttemptHTTP2: true}, Timeout: 20 * time.Second}
 	for i := 0; i < 100; i++ {
 		if c, err := net.Dial("tcp", addr); err == nil {
-			c.Close()
+			_ = c.Close() // the test is over
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -145,14 +163,18 @@ func TestSignAndGetKey(t *testing.T) {
 	if k.Key == nil || *k.Key.Kty != azkeys.KeyTypeECHSM || *k.Key.Crv != azkeys.CurveNameP256 {
 		t.Fatalf("%+v", k.Key)
 	}
-	pub := ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).SetBytes(k.Key.X), Y: new(big.Int).SetBytes(k.Key.Y)}
+	pt := append(append([]byte{4}, k.Key.X...), k.Key.Y...) // the uncompressed point, X and Y of 32 bytes each
+	pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pt)
+	if err != nil {
+		t.Fatal(err)
+	}
 	d := sha256.Sum256([]byte("to be signed"))
 	alg := azkeys.SignatureAlgorithmES256
 	s, err := c.Sign(ctx, "sig", k.Key.KID.Version(), azkeys.SignParameters{Algorithm: &alg, Value: d[:]}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(s.Result) != 64 || !ecdsa.Verify(&pub, d[:], new(big.Int).SetBytes(s.Result[:32]), new(big.Int).SetBytes(s.Result[32:])) {
+	if len(s.Result) != 64 || !ecdsa.Verify(pub, d[:], new(big.Int).SetBytes(s.Result[:32]), new(big.Int).SetBytes(s.Result[32:])) {
 		t.Fatal("the signature does not verify")
 	}
 	v, err := c.Verify(ctx, "sig", "", azkeys.VerifyParameters{Algorithm: &alg, Digest: d[:], Signature: s.Result}, nil)

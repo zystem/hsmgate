@@ -35,6 +35,30 @@ jobs:
       - name: Statement coverage must stay at 80% or more
         run: go run ./tools/ci coverage -min 80
 
+  lint:
+    # golangci-lint with the list of linters of .golangci.yml (gosec and staticcheck -checks all run in the next job, so they are not in the list). A module is added here
+    # when it has no finding; a module is never left out to get green. Not yet clean, so not here yet: the program (/), tui, conformance. Each finding is mended in
+    # the code; an ignored error is written `_ = f()` with the reason next to it.
+    needs: test
+    runs-on: ubuntu-latest
+    container: golang:1.27.5-bookworm
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [client, test/kmsgrpc-sdk, test/kmsjson-sdk, test/kmsrest-sdk]
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: go build -buildvcs=false -o /usr/local/bin/retry-net github.com/zystem/hsmgate/tools/retrynet
+        working-directory: .
+      - run: retry-net go mod download
+      - run: retry-net go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run ./...
+
   static:
     # staticcheck with all its checks, and gosec without G104 (unchecked errors: closing files and the best-effort audit line of a refusal, on purpose); each exception in the code has its reason
     needs: test

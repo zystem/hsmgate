@@ -48,13 +48,20 @@ func crc(b []byte) *wrapperspb.Int64Value { return wrapperspb.Int64(int64(crc32.
 func TestMain(m *testing.M) { os.Exit(run(m)) }
 
 func run(m *testing.M) int {
+	failed := false
+	step := func(err error) { // a step of the set-up: print what failed; the run stops after the last step
+		if err != nil {
+			fmt.Println(err)
+			failed = true
+		}
+	}
 	var err error
 	workdir, err = os.MkdirTemp("", "kmsgrpc-sdk")
 	if err != nil {
 		fmt.Println(err)
 		return 1
 	}
-	defer os.RemoveAll(workdir)
+	defer func() { _ = os.RemoveAll(workdir) }() // a temporary directory: not removing it is not a failure of the test
 	f := func(n string) string { return filepath.Join(workdir, n) }
 	bin := f("hsmgate")
 	build := exec.Command("go", "build", "-o", bin, "./cmd/hsmgate")
@@ -71,26 +78,26 @@ func run(m *testing.M) int {
 	der, _ := x509.CreateCertificate(rand.Reader, tpl, tpl, &sk.PublicKey, sk)
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	kb, _ := x509.MarshalECPrivateKey(sk)
-	os.WriteFile(f("srv.pem"), certPEM, 0o600)
-	os.WriteFile(f("srv.key"), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb}), 0o600)
-	os.WriteFile(f("ca.pem"), certPEM, 0o600) // the client CA: nobody has a certificate, the service account is the credential
-	os.Setenv("SSL_CERT_FILE", f("srv.pem"))
+	step(os.WriteFile(f("srv.pem"), certPEM, 0o600))
+	step(os.WriteFile(f("srv.key"), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb}), 0o600))
+	step(os.WriteFile(f("ca.pem"), certPEM, 0o600)) // the client CA: nobody has a certificate, the service account is the credential
+	step(os.Setenv("SSL_CERT_FILE", f("srv.pem")))
 
 	rk, _ := rsa.GenerateKey(rand.Reader, 2048)
 	pubDER, _ := x509.MarshalPKIXPublicKey(&rk.PublicKey)
-	os.WriteFile(f("sa.pub"), pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER}), 0o644)
+	step(os.WriteFile(f("sa.pub"), pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER}), 0o644))
 	privDER, _ := x509.MarshalPKCS8PrivateKey(rk)
 	for i, n := range []string{"k1", "k2", "k3", "k4"} {
-		os.WriteFile(f(n+".hex"), bytes.Repeat([]byte{"0a0b0c0d"[2*i], "0a0b0c0d"[2*i+1]}, 32), 0o600)
+		step(os.WriteFile(f(n+".hex"), bytes.Repeat([]byte{"0a0b0c0d"[2*i], "0a0b0c0d"[2*i+1]}, 32), 0o600))
 	}
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
 	addr = l.Addr().String()
-	l.Close()
+	_ = l.Close() // the port was only reserved to find a free one
 	sa, _ := json.Marshal(map[string]string{"type": "service_account", "project_id": "hsmgate", "private_key_id": "k1", "client_email": "sdk@example.test",
 		"private_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privDER})), "token_uri": "https://" + addr + "/oauth2/token"})
 	saFile = f("sa.json")
-	os.WriteFile(saFile, sa, 0o600)
-	os.WriteFile(f("hsmgate.yaml"), []byte(fmt.Sprintf(`listen: %s
+	step(os.WriteFile(saFile, sa, 0o600))
+	step(os.WriteFile(f("hsmgate.yaml"), []byte(fmt.Sprintf(`listen: %s
 tls: {cert: %s, key: %s, client_ca: %s}
 kmsgrpc: {enabled: true, token_audiences: ["https://%s/oauth2/token"], bearer_audiences: ["https://kms.hsmgate.test/"]}
 tokens: [{name: soft, type: soft, keys: {m1: %s, m2: %s, m3: %s, m4: %s}}]
@@ -103,17 +110,20 @@ clients:
   - name: sdk
     jwt: {issuer: sdk@example.test, public_key_file: %s, no_cert: true, allow_from: ["127.0.0.1"]}
     keys: {seal: {ops: [encrypt, decrypt]}, sig: {ops: [sign]}, mac: {ops: [generate_mac, verify_mac]}}
-`, addr, f("srv.pem"), f("srv.key"), f("ca.pem"), addr, f("k1.hex"), f("k2.hex"), f("k3.hex"), f("k4.hex"), f("sa.pub"))), 0o600)
+`, addr, f("srv.pem"), f("srv.key"), f("ca.pem"), addr, f("k1.hex"), f("k2.hex"), f("k3.hex"), f("k4.hex"), f("sa.pub"))), 0o600))
+	if failed {
+		return 1
+	}
 	cmd := exec.Command(bin, "serve", "-config", f("hsmgate.yaml"))
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		fmt.Println(err)
 		return 1
 	}
-	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }() // the service is stopped; its exit status is not what the test checks
 	for i := 0; i < 100; i++ {
 		if c, err := net.Dial("tcp", addr); err == nil {
-			c.Close()
+			_ = c.Close() // the test is over
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -126,11 +136,11 @@ clients:
 const audience = "https://kms.hsmgate.test/"
 
 func client(t *testing.T) *kms.KeyManagementClient {
-	c, err := kms.NewKeyManagementClient(context.Background(), option.WithEndpoint(addr), option.WithCredentialsFile(saFile), option.WithAudiences(audience))
+	c, err := kms.NewKeyManagementClient(context.Background(), option.WithEndpoint(addr), option.WithAuthCredentialsFile(option.ServiceAccount, saFile), option.WithAudiences(audience))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { c.Close() })
+	t.Cleanup(func() { _ = c.Close() })
 	return c
 }
 
@@ -255,12 +265,12 @@ func TestBearerForAnotherAudienceIsRefused(t *testing.T) {
 		"no audience (a scope, as the library does by default)": nil,
 		"another audience": {option.WithAudiences("https://another.hsmgate.test/")},
 	} {
-		c, err := kms.NewKeyManagementClient(context.Background(), append([]option.ClientOption{option.WithEndpoint(addr), option.WithCredentialsFile(saFile)}, opts...)...)
+		c, err := kms.NewKeyManagementClient(context.Background(), append([]option.ClientOption{option.WithEndpoint(addr), option.WithAuthCredentialsFile(option.ServiceAccount, saFile)}, opts...)...)
 		if err != nil {
 			t.Fatal(err)
 		}
 		_, err = c.GetPublicKey(context.Background(), &kmspb.GetPublicKeyRequest{Name: ring + "sig/cryptoKeyVersions/1"})
-		c.Close()
+		_ = c.Close() // the test is over
 		if code(err) != codes.Unauthenticated {
 			t.Errorf("%s: %v", name, err)
 		}

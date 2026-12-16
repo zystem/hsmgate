@@ -97,72 +97,90 @@ type fake struct {
 	clients atomic.Int32
 }
 
+// refuse answers with the failure that the test asked for in the n-th call, and says whether it did.
+func (f *fake) refuse(w http.ResponseWriter, n int32) bool {
+	if f.fail == nil {
+		return false
+	}
+	st, retry, after := f.fail(n)
+	if st == 0 {
+		return false
+	}
+	if retry != "" {
+		w.Header().Set("X-Hsmgate-Retryable", retry)
+	}
+	if after != "" {
+		w.Header().Set("Retry-After", after)
+	}
+	w.WriteHeader(st)
+	_, _ = w.Write([]byte(`{"errors":["no"]}`))
+	return true
+}
+
+// serve answers like the service: the failure the test asked for, the two reads, and the three calls of the transit face (in transit).
+func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
+	n := f.calls.Add(1)
+	if r.TLS != nil {
+		f.curve.Store(uint32(r.TLS.CurveID))
+		f.version.Store(uint32(r.TLS.Version))
+		if len(r.TLS.PeerCertificates) > 0 && r.TLS.PeerCertificates[0].Subject.CommonName == "app" {
+			f.clients.Add(1)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if f.refuse(w, n) {
+		return
+	}
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/transit/keys/k1":
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"name": "k1", "latest_version": 2, "min_decryption_version": 1, "token_state": "ready",
+			"keys": map[string]any{"1": map[string]any{"fingerprint": "aa"}, "2": map[string]any{"fingerprint": "bb"}}}})
+		return
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/sys/health":
+		_ = json.NewEncoder(w).Encode(map[string]any{"initialized": true, "sealed": false, "standby": false, "version": "hsmgate"})
+		return
+	}
+	f.transit(w, r)
+}
+
+// transit seals, opens and rewraps: the ciphertext is the context and the reversed text, so that a wrong context is refused.
+func (f *fake) transit(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Plaintext, Ciphertext, Context string }
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || r.Method != http.MethodPut {
+		w.WriteHeader(400)
+		return
+	}
+	ctxBytes, _ := base64.StdEncoding.DecodeString(in.Context)
+	switch {
+	case strings.HasPrefix(r.URL.Path, "/v1/transit/encrypt/k1"):
+		plain, _ := base64.StdEncoding.DecodeString(in.Plaintext)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"ciphertext": "vault:v1:" + base64.StdEncoding.EncodeToString([]byte(string(ctxBytes)+"#"+reverse(string(plain)))), "key_version": 1}})
+	case strings.HasPrefix(r.URL.Path, "/v1/transit/decrypt/k1"):
+		body, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(in.Ciphertext, "vault:v1:"))
+		c, rest, _ := strings.Cut(string(body), "#")
+		if c != string(ctxBytes) {
+			w.WriteHeader(400)
+			_, _ = w.Write([]byte(`{"errors":["the ciphertext cannot be opened with this context"]}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"plaintext": base64.StdEncoding.EncodeToString([]byte(reverse(rest)))}})
+	case strings.HasPrefix(r.URL.Path, "/v1/transit/rewrap/k1"):
+		body, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(in.Ciphertext, "vault:v1:"))
+		if c, _, _ := strings.Cut(string(body), "#"); c != string(ctxBytes) {
+			w.WriteHeader(400)
+			_, _ = w.Write([]byte(`{"errors":["the ciphertext cannot be opened with this context"]}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"ciphertext": "vault:v2:" + base64.StdEncoding.EncodeToString(body)}})
+	default:
+		w.WriteHeader(404)
+	}
+}
+
 func newFake(t *testing.T, p *pki) *fake {
 	t.Helper()
 	f := &fake{}
-	f.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := f.calls.Add(1)
-		if r.TLS != nil {
-			f.curve.Store(uint32(r.TLS.CurveID))
-			f.version.Store(uint32(r.TLS.Version))
-			if len(r.TLS.PeerCertificates) > 0 && r.TLS.PeerCertificates[0].Subject.CommonName == "app" {
-				f.clients.Add(1)
-			}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if f.fail != nil {
-			if st, retry, after := f.fail(n); st != 0 {
-				if retry != "" {
-					w.Header().Set("X-Hsmgate-Retryable", retry)
-				}
-				if after != "" {
-					w.Header().Set("Retry-After", after)
-				}
-				w.WriteHeader(st)
-				_, _ = w.Write([]byte(`{"errors":["no"]}`))
-				return
-			}
-		}
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/transit/keys/k1":
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"name": "k1", "latest_version": 2, "min_decryption_version": 1, "token_state": "ready",
-				"keys": map[string]any{"1": map[string]any{"fingerprint": "aa"}, "2": map[string]any{"fingerprint": "bb"}}}})
-			return
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sys/health":
-			_ = json.NewEncoder(w).Encode(map[string]any{"initialized": true, "sealed": false, "standby": false, "version": "hsmgate"})
-			return
-		}
-		var in struct{ Plaintext, Ciphertext, Context string }
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || r.Method != http.MethodPut {
-			w.WriteHeader(400)
-			return
-		}
-		ctxBytes, _ := base64.StdEncoding.DecodeString(in.Context)
-		switch {
-		case strings.HasPrefix(r.URL.Path, "/v1/transit/encrypt/k1"):
-			plain, _ := base64.StdEncoding.DecodeString(in.Plaintext)
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"ciphertext": "vault:v1:" + base64.StdEncoding.EncodeToString([]byte(string(ctxBytes)+"#"+reverse(string(plain)))), "key_version": 1}})
-		case strings.HasPrefix(r.URL.Path, "/v1/transit/decrypt/k1"):
-			body, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(in.Ciphertext, "vault:v1:"))
-			c, rest, _ := strings.Cut(string(body), "#")
-			if c != string(ctxBytes) {
-				w.WriteHeader(400)
-				_, _ = w.Write([]byte(`{"errors":["the ciphertext cannot be opened with this context"]}`))
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"plaintext": base64.StdEncoding.EncodeToString([]byte(reverse(rest)))}})
-		case strings.HasPrefix(r.URL.Path, "/v1/transit/rewrap/k1"):
-			body, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(in.Ciphertext, "vault:v1:"))
-			if c, _, _ := strings.Cut(string(body), "#"); c != string(ctxBytes) {
-				w.WriteHeader(400)
-				_, _ = w.Write([]byte(`{"errors":["the ciphertext cannot be opened with this context"]}`))
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"ciphertext": "vault:v2:" + base64.StdEncoding.EncodeToString(body)}})
-		default:
-			w.WriteHeader(404)
-		}
-	}))
+	f.srv = httptest.NewUnstartedServer(http.HandlerFunc(f.serve))
 	pool := x509.NewCertPool()
 	pool.AddCert(p.ca)
 	f.srv.TLS = &tls.Config{Certificates: []tls.Certificate{p.serverCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool, MinVersion: tls.VersionTLS13}
@@ -234,7 +252,7 @@ func TestAServiceThatRequiresMLKEMRefusesAClientWithout(t *testing.T) {
 	pool.AppendCertsFromPEM(p.caPEM)
 	old := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, RootCAs: pool, CurvePreferences: []tls.CurveID{tls.X25519}}}}
 	if resp, err := old.Get(f.srv.URL); err == nil {
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		t.Fatal("a client with no ML-KEM got through a service that requires it: the test does not test what it says")
 	}
 }
@@ -353,7 +371,7 @@ func TestTransientErrorsAreTheOnesWaitingCures(t *testing.T) {
 	// nothing listens: the service may be starting
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
 	addr := l.Addr().String()
-	l.Close()
+	_ = l.Close() // the port was only reserved to find a free one
 	cfg.URL = "https://" + addr
 	c2, _ := New(cfg)
 	_, err = c2.Encrypt(context.Background(), "a|", []byte("x"))

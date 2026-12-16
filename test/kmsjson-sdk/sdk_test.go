@@ -72,21 +72,28 @@ func mk(cn string, ca *ident, isCA, srv bool) ident {
 	return ident{tls.Certificate{Certificate: [][]byte{der}, PrivateKey: k}, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), x}
 }
 
-func writeKey(path string, id ident) {
+func writeKey(path string, id ident) error {
 	b, _ := x509.MarshalECPrivateKey(id.cert.PrivateKey.(*ecdsa.PrivateKey))
-	os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: b}), 0o600)
+	return os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: b}), 0o600)
 }
 
 func TestMain(m *testing.M) { os.Exit(run(m)) }
 
 func run(m *testing.M) int {
+	failed := false
+	step := func(err error) { // a step of the set-up: print what failed; the run stops after the last step
+		if err != nil {
+			fmt.Println(err)
+			failed = true
+		}
+	}
 	var err error
 	workdir, err = os.MkdirTemp("", "kmsjson-sdk")
 	if err != nil {
 		fmt.Println(err)
 		return 1
 	}
-	defer os.RemoveAll(workdir)
+	defer func() { _ = os.RemoveAll(workdir) }() // a temporary directory: not removing it is not a failure of the test
 	bin := filepath.Join(workdir, "hsmgate")
 	build := exec.Command("go", "build", "-o", bin, "./cmd/hsmgate")
 	build.Dir = "../.." // the main module; this one is separate
@@ -99,20 +106,20 @@ func run(m *testing.M) int {
 	srv := mk("hsmgate", &ca, false, true)
 	cli := mk("sdk-client", &ca, false, false)
 	f := func(n string) string { return filepath.Join(workdir, n) }
-	os.WriteFile(f("ca.pem"), ca.pem, 0o600)
-	os.WriteFile(f("srv.pem"), srv.pem, 0o600)
-	writeKey(f("srv.key"), srv)
-	os.WriteFile(f("sigv4-secret"), []byte(secret+"\n"), 0o600)
-	os.WriteFile(f("k1.hex"), bytes.Repeat([]byte("07"), 32), 0o600)
-	os.WriteFile(f("k2.hex"), bytes.Repeat([]byte("09"), 32), 0o600)
-	os.WriteFile(f("k3.hex"), bytes.Repeat([]byte("0b"), 32), 0o600)
-	os.WriteFile(f("k4.hex"), bytes.Repeat([]byte("0d"), 32), 0o600)
-	os.WriteFile(f("k5.hex"), bytes.Repeat([]byte("0e"), 32), 0o600)
-	os.WriteFile(f("k6.hex"), bytes.Repeat([]byte("0f"), 32), 0o600)
+	step(os.WriteFile(f("ca.pem"), ca.pem, 0o600))
+	step(os.WriteFile(f("srv.pem"), srv.pem, 0o600))
+	step(writeKey(f("srv.key"), srv))
+	step(os.WriteFile(f("sigv4-secret"), []byte(secret+"\n"), 0o600))
+	step(os.WriteFile(f("k1.hex"), bytes.Repeat([]byte("07"), 32), 0o600))
+	step(os.WriteFile(f("k2.hex"), bytes.Repeat([]byte("09"), 32), 0o600))
+	step(os.WriteFile(f("k3.hex"), bytes.Repeat([]byte("0b"), 32), 0o600))
+	step(os.WriteFile(f("k4.hex"), bytes.Repeat([]byte("0d"), 32), 0o600))
+	step(os.WriteFile(f("k5.hex"), bytes.Repeat([]byte("0e"), 32), 0o600))
+	step(os.WriteFile(f("k6.hex"), bytes.Repeat([]byte("0f"), 32), 0o600))
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
 	addr := l.Addr().String()
-	l.Close()
-	os.WriteFile(f("hsmgate.yaml"), []byte(fmt.Sprintf(`listen: %s
+	_ = l.Close() // the port was only reserved to find a free one
+	step(os.WriteFile(f("hsmgate.yaml"), []byte(fmt.Sprintf(`listen: %s
 tls: {cert: %s, key: %s, client_ca: %s}
 kmsjson: {enabled: true, region: local}
 tokens: [{name: soft, type: soft, keys: {m1: %s, m2: %s, m3: %s, m4: %s, m5: %s, m6: %s}}]
@@ -127,21 +134,24 @@ clients:
     identity: {cn: sdk-client}
     sigv4: {access_key_id: %s, secret_file: %s}
     keys: {etcd: {ops: [derive]}, seal: {ops: [encrypt, decrypt]}, sig: {ops: [sign, verify]}, mac: {ops: [generate_mac, verify_mac]}}
-`, addr, f("srv.pem"), f("srv.key"), f("ca.pem"), f("k1.hex"), f("k2.hex"), f("k3.hex"), f("k4.hex"), f("k5.hex"), f("k6.hex"), akid, f("sigv4-secret"))), 0o600)
+`, addr, f("srv.pem"), f("srv.key"), f("ca.pem"), f("k1.hex"), f("k2.hex"), f("k3.hex"), f("k4.hex"), f("k5.hex"), f("k6.hex"), akid, f("sigv4-secret"))), 0o600))
+	if failed {
+		return 1
+	}
 	cmd := exec.Command(bin, "serve", "-config", f("hsmgate.yaml"))
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		fmt.Println(err)
 		return 1
 	}
-	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }() // the service is stopped; its exit status is not what the test checks
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.x)
 	httpc = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{NextProtos: []string{"http/1.1"}, RootCAs: pool, Certificates: []tls.Certificate{cli.cert}}}, Timeout: 20 * time.Second}
 	endpoint = "https://" + addr
 	for i := 0; i < 100; i++ {
 		if c, err := net.Dial("tcp", addr); err == nil {
-			c.Close()
+			_ = c.Close() // the test is over
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -300,6 +310,15 @@ func TestEncryptDecryptAndDataKeys(t *testing.T) {
 	}
 	if _, err := c.GenerateDataKeyWithoutPlaintext(ctx, &kms.GenerateDataKeyWithoutPlaintextInput{KeyId: aws.String("seal"), NumberOfBytes: aws.Int32(24)}); err != nil {
 		t.Errorf("GenerateDataKeyWithoutPlaintext: %v", err)
+	}
+}
+
+func TestReEncryptRandomAndRefusals(t *testing.T) {
+	c := client(secret)
+	ctx := context.Background()
+	enc, err := c.Encrypt(ctx, &kms.EncryptInput{KeyId: aws.String("alias/seal"), Plaintext: []byte("hello")})
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
 	}
 	re, err := c.ReEncrypt(ctx, &kms.ReEncryptInput{CiphertextBlob: enc.CiphertextBlob, DestinationKeyId: aws.String("seal")})
 	if err != nil {
