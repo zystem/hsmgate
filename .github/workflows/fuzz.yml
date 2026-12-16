@@ -1,7 +1,12 @@
 name: Fuzz
 
-# the parsers that face the network: a minute each once a week, a quarter of an hour each once a month (and when asked, for as long as asked); not on every push
+# Every FuzzXxx of the module (tools/ci fuzz finds them itself, so a new target needs no line here), the parsers of what the network and the files give us:
+#  - a pull request that changes Go code: a quarter of a minute each, after the normal tests have replayed the saved corpus and crashes;
+#  - once a week a minute each, once a month a quarter of an hour each (and when asked, for as long as asked).
+# The verdict is the JUnit XML file; the crashes (testdata/fuzz of the package, to be added to the repository as regression cases) and the XML are kept as artifacts.
 on:
+  pull_request:
+    paths: ["**.go", "go.mod", "go.sum", ".github/workflows/fuzz.yml"]
   schedule:
     - cron: "17 3 * * 0"
     - cron: "17 1 1 * *"
@@ -19,22 +24,23 @@ jobs:
   fuzz:
     runs-on: ubuntu-latest
     container: golang:1.27.5-bookworm
-    timeout-minutes: 240
+    timeout-minutes: 300
     env:
-      FUZZTIME: ${{ github.event.inputs.fuzztime || (github.event.schedule == '17 1 1 * *' && '15m' || '60s') }}
+      FUZZTIME: ${{ github.event.inputs.fuzztime || (github.event_name == 'pull_request' && '15s') || (github.event.schedule == '17 1 1 * *' && '15m') || '60s' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - run: go test -run '^$' -fuzz '^FuzzDecryptRequest$' -fuzztime "$FUZZTIME" ./internal/face/transit
-      - run: go test -run '^$' -fuzz '^FuzzUnwrap$' -fuzztime "$FUZZTIME" ./internal/scheme/ecies
-      - run: go test -run '^$' -fuzz '^FuzzRoundTrip$' -fuzztime "$FUZZTIME" ./internal/scheme/ecies
-      - run: go test -run '^$' -fuzz '^FuzzParse$' -fuzztime "$FUZZTIME" ./internal/config
-      - run: go test -run '^$' -fuzz '^FuzzVerify$' -fuzztime "$FUZZTIME" ./internal/sigv4
-      - run: go test -run '^$' -fuzz '^FuzzParseBlob$' -fuzztime "$FUZZTIME" ./internal/face/kmsjson
-      - run: go test -run '^$' -fuzz '^FuzzRequestBody$' -fuzztime "$FUZZTIME" ./internal/face/kmsjson
-      - run: go test -run '^$' -fuzz '^FuzzParseMessage$' -fuzztime "$FUZZTIME" ./internal/face/kmsgrpc
-      - run: go test -run '^$' -fuzz '^FuzzParseKeyName$' -fuzztime "$FUZZTIME" ./internal/face/kmsgrpc
-      - run: go test -run '^$' -fuzz '^FuzzVerifyJWT$' -fuzztime "$FUZZTIME" ./internal/oauth
-      - run: go test -run '^$' -fuzz '^FuzzRoute$' -fuzztime "$FUZZTIME" ./internal/face/kmsrest
+      - name: Fuzz every target
+        run: go run ./tools/ci fuzz -junit fuzz-results.xml
+      - name: Results and crashes
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-results
+          path: |
+            fuzz-results.xml
+            **/testdata/fuzz/
+          if-no-files-found: warn
+          retention-days: 30
