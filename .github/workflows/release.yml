@@ -14,8 +14,11 @@ jobs:
     with:
       version: ${{ github.ref_name }}
 
+  govulncheck:
+    uses: ./.github/workflows/govulncheck.yml
+
   release:
-    needs: ci
+    needs: [ci, govulncheck]
     runs-on: ubuntu-latest
     permissions:
       contents: write        # the release

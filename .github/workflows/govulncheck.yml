@@ -1,0 +1,38 @@
+name: Govulncheck
+
+# known vulnerabilities in the code that the program calls (the Go vulnerability database): on every pull request, on a push to main, every day (a new
+# vulnerability appears without a change of the code), when asked, and before a release (release.yml calls this workflow). A finding fails the run; it is mended
+# by updating the module or the code, never switched off. The Go version is the one of the image, the same as in ci.yml.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "43 4 * * *"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-latest
+    container: golang:1.27.5-bookworm
+    strategy:
+      fail-fast: false
+      matrix:
+        # the program, and the terminal tool (tui/ is a module of its own)
+        dir: [".", "tui"]
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: go build -buildvcs=false -o /usr/local/bin/retry-net github.com/zystem/hsmgate/tools/retrynet
+        working-directory: .
+      - run: retry-net go mod download
+      - run: retry-net go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
