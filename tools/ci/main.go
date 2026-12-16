@@ -18,6 +18,7 @@
 //	releasepkg      the files of a release: copies, SHA-256 files, the deploy archive, the deb/rpm/AppImage, the chart
 //	signfiles       cosign sign-blob of every file of a release
 //	fuzz            runs every FuzzXxx of the module for a time each and writes the verdict as JUnit XML
+//	attestfiles     downloads the build provenance of each release file as NAME.intoto.jsonl and verifies it
 //	chartpush       pushes the chart to ghcr.io, signs it, and writes its digest to GITHUB_OUTPUT
 //
 // What Go can do itself it does (files, hashes, archives, ELF headers, HTTP, build information); only what it cannot runs as a program (go, git, docker,
@@ -140,6 +141,7 @@ var commands = map[string]func(*tool, []string) error{
 	"signfiles":    signfiles,
 	"chartpush":    chartpush,
 	"fuzz":         fuzz,
+	"attestfiles":  attestfiles,
 }
 
 func usage(t *tool) {
