@@ -116,14 +116,13 @@ func (f *Face) acquire(w http.ResponseWriter, r *http.Request) (release func(), 
 
 // tcall is one request to a key of the face: what the answers need.
 type tcall struct {
-	f       *Face
-	w       http.ResponseWriter
-	r       *http.Request
-	client  string
-	name    string
-	op      string
-	ev      audit.Event
-	release func()
+	f      *Face
+	w      http.ResponseWriter
+	r      *http.Request
+	client string
+	name   string
+	op     string
+	ev     audit.Event
 }
 
 // done refuses a call: a refusal is written down as well as can be; it has nothing to withhold.
