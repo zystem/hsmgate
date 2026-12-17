@@ -399,20 +399,26 @@ func TestKeyServiceFacesAreChecked(t *testing.T) {
 			continue
 		}
 		if err == nil && name == "grpc and rest on" {
-			if cfg.KMSGRPC.Project != "hsmgate" || cfg.KMSRest.Tenant != "hsmgate" || cfg.KMSGRPC.TokenPath != "/oauth2/token" {
-				t.Errorf("defaults: %+v %+v", cfg.KMSGRPC, cfg.KMSRest)
-			}
-			k := cfg.Keys["k"]
-			if !k.OnFace("kmsgrpc") || !k.OnFace("kmsrest") || k.OnFace("kmsjson") || k.OnFace("other") || !k.OnAnyFace() {
-				t.Error("OnFace")
-			}
-			if cfg.CertOptional() {
-				t.Error("no credential is without a certificate")
-			}
+			checkGRPCAndRestDefaults(t, cfg)
 		}
 		if err == nil && name == "oauth ok" && !cfg.CertOptional() {
 			t.Error("a no_cert credential must make the certificate optional")
 		}
+	}
+}
+
+// checkGRPCAndRestDefaults: what a configuration with both faces on gets by default, and what its key says about the faces.
+func checkGRPCAndRestDefaults(t *testing.T, cfg *Config) {
+	t.Helper()
+	if cfg.KMSGRPC.Project != "hsmgate" || cfg.KMSRest.Tenant != "hsmgate" || cfg.KMSGRPC.TokenPath != "/oauth2/token" {
+		t.Errorf("defaults: %+v %+v", cfg.KMSGRPC, cfg.KMSRest)
+	}
+	k := cfg.Keys["k"]
+	if !k.OnFace("kmsgrpc") || !k.OnFace("kmsrest") || k.OnFace("kmsjson") || k.OnFace("other") || !k.OnAnyFace() {
+		t.Error("OnFace")
+	}
+	if cfg.CertOptional() {
+		t.Error("no credential is without a certificate")
 	}
 }
 
