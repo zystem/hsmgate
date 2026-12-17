@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/zystem/hsmgate/internal/say"
 )
 
 const maxDownload = 200 << 20
@@ -98,7 +100,7 @@ func fetch(t *tool, args []string) error {
 	if !strings.EqualFold(hex.EncodeToString(got[:]), *sum) {
 		return fmt.Errorf("%s: SHA-256 is %x, expected %s", *url, got, *sum)
 	}
-	fmt.Fprintf(t.stdout, "%s: SHA-256 ok\n", path.Base(*url))
+	say.F(t.stdout, "%s: SHA-256 ok\n", path.Base(*url))
 	dest, mode := *to, os.FileMode(0o644)
 	if *extract != "" {
 		data, mode, err = fileFromTarGz(data, *extract)

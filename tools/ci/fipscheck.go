@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/zystem/hsmgate/internal/say"
 )
 
 const fipsConfig = `listen: 127.0.0.1:18444
@@ -37,16 +39,17 @@ func startFor(name string, args []string, limit time.Duration) (outcome, error) 
 	if err := cmd.Start(); err != nil {
 		return outcome{}, err
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	done := make(chan struct{})
+	var waitErr error // written before done is closed, read after
+	go func() { waitErr = cmd.Wait(); close(done) }()
 	select {
-	case err := <-done:
-		return outcome{exited: true, code: exitCode(err), stderr: errBuf.String()}, nil
+	case <-done:
+		return outcome{exited: true, code: exitCode(waitErr), stderr: errBuf.String()}, nil
 	case <-time.After(limit):
 	}
 	_ = cmd.Process.Signal(syscall.SIGTERM)
 	select {
-	case <-done:
+	case <-done: // stopped; the status of a program we stopped is not the result
 	case <-time.After(5 * time.Second):
 		_ = cmd.Process.Kill()
 		<-done
@@ -84,7 +87,7 @@ func fipscheck(t *tool, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(work)
+	defer func() { _ = os.RemoveAll(work) }() // clean-up of a temporary path; a leftover is harmless
 	key := filepath.Join(work, "k.hex")
 	if err := os.WriteFile(key, []byte(strings.Repeat("07", 32)), 0o600); err != nil {
 		return err
@@ -105,7 +108,7 @@ func fipscheck(t *tool, args []string) error {
 	if !strings.Contains(got.stderr, "not in FIPS 140-3 mode") {
 		return fmt.Errorf("the usual binary was refused for another reason:\n%s", got.stderr)
 	}
-	fmt.Fprintln(t.stdout, "the usual binary refuses require_fips, as it should")
+	say.Ln(t.stdout, "the usual binary refuses require_fips, as it should")
 
 	got, err = startFor(fips, serve, *wait)
 	if err != nil {
@@ -117,6 +120,6 @@ func fipscheck(t *tool, args []string) error {
 	if strings.Contains(got.stderr, "require_fips") {
 		return fmt.Errorf("the FIPS binary complained about require_fips:\n%s", got.stderr)
 	}
-	fmt.Fprintln(t.stdout, "the FIPS binary starts under require_fips")
+	say.Ln(t.stdout, "the FIPS binary starts under require_fips")
 	return nil
 }

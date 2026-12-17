@@ -159,7 +159,7 @@ func (f *Face) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	refuse := func(status int, typ, msg, result string, retry bool) {
 		ev.Result = result
-		f.Audit.Write(ev)
+		_ = f.Audit.Write(ev) // the call is refused either way; the log counts a failed line itself
 		fail(w, status, typ, msg, retry)
 	}
 	if !f.Cfg.KMSJSON.Enabled || r.URL.Path != "/" || !IsKMSJSON(r) {
@@ -450,7 +450,7 @@ func safeARNPart(s string, max int) bool {
 		return false
 	}
 	for _, c := range s {
-		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
 			return false
 		}
 	}
@@ -543,7 +543,7 @@ func requestID(r *http.Request) string {
 
 func safeID(s string) bool {
 	for _, c := range s {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' && c != '_' && c != '.' {
 			return false
 		}
 	}
@@ -554,7 +554,7 @@ func reply(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", contentType)
 	w.WriteHeader(status)
 	b, _ := json.Marshal(v)
-	io.Copy(w, bytes.NewReader(b))
+	_, _ = io.Copy(w, bytes.NewReader(b)) // the client may have gone; nobody to tell
 }
 
 func fail(w http.ResponseWriter, status int, typ, msg string, retry bool) {

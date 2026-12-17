@@ -24,7 +24,7 @@ func TestFileRotatesBySize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // clean-up at the end of the test
 	for _, l := range []string{"aaaaaaaaaaaaaaa\n", "bbbbbbbbbbbbbbb\n", "ccccccccccccccc\n", "ddddddddddddddd\n"} {
 		if _, err := f.Write([]byte(l)); err != nil {
 			t.Fatal(err)
@@ -54,8 +54,10 @@ func TestFileNoLimitAppends(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	f.Write([]byte(strings.Repeat("x", 1000) + "\n"))
+	defer func() { _ = f.Close() }() // clean-up at the end of the test
+	if _, err := f.Write([]byte(strings.Repeat("x", 1000) + "\n")); err != nil {
+		t.Fatal(err)
+	}
 	if !strings.HasPrefix(read(t, p), "old\nxxx") {
 		t.Error("not appended")
 	}
@@ -71,15 +73,19 @@ func TestFileReopenAfterRename(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	f.Write([]byte("one\n"))
+	defer func() { _ = f.Close() }() // clean-up at the end of the test
+	if _, err := f.Write([]byte("one\n")); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Rename(p, p+".1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Reopen(); err != nil {
 		t.Fatal(err)
 	}
-	f.Write([]byte("two\n"))
+	if _, err := f.Write([]byte("two\n")); err != nil {
+		t.Fatal(err)
+	}
 	if read(t, p) != "two\n" || read(t, p+".1") != "one\n" {
 		t.Errorf("new %q old %q", read(t, p), read(t, p+".1"))
 	}
@@ -96,14 +102,16 @@ func TestFileRotationFailureIsReportedAndWritesGoOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // clean-up at the end of the test
 	var warned []error
 	f.Warn = func(err error) { warned = append(warned, err) }
-	f.Write([]byte("aaaaaaaaaaaaaaa\n"))
+	if _, err := f.Write([]byte("aaaaaaaaaaaaaaa\n")); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(dir, 0o500); err != nil { // no rename possible
 		t.Fatal(err)
 	}
-	defer os.Chmod(dir, 0o700)
+	defer func() { _ = os.Chmod(dir, 0o700) }() // clean-up at the end of the test
 	for i := 0; i < 3; i++ {
 		if _, err := f.Write([]byte("bbbbbbbbbbbbbbb\n")); err != nil {
 			t.Fatalf("a failed rotation stopped a write: %v", err)
@@ -124,15 +132,19 @@ func TestFileSyncsEveryLineWhenAsked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // clean-up at the end of the test
 	files, dirs := 0, 0
 	f.syncFile = func(*os.File) error { files++; return nil }
 	f.syncDir = func(string) error { dirs++; return nil }
-	f.Write([]byte("aaaaaaaaaaaaaaa\n"))
+	if _, err := f.Write([]byte("aaaaaaaaaaaaaaa\n")); err != nil {
+		t.Fatal(err)
+	}
 	if files != 0 {
 		t.Fatalf("a line was synced with sync off: %d", files)
 	}
-	f.SetSync(true)
+	if err := f.SetSync(true); err != nil {
+		t.Fatal(err)
+	}
 	if dirs != 1 {
 		t.Errorf("the directory is synced once when sync is turned on: %d", dirs)
 	}
@@ -153,10 +165,14 @@ func TestFileSyncsEveryLineWhenAsked(t *testing.T) {
 		t.Errorf("a failed fsync was not an error of the write: %d %v", n, err)
 	}
 	// and turned off again, nothing is synced
-	f.SetSync(false)
+	if err := f.SetSync(false); err != nil {
+		t.Fatal(err)
+	}
 	files = 0
 	f.syncFile = func(*os.File) error { files++; return nil }
-	f.Write([]byte("eeeeeeeeeeeeeee\n"))
+	if _, err := f.Write([]byte("eeeeeeeeeeeeeee\n")); err != nil {
+		t.Fatal(err)
+	}
 	if files != 0 {
 		t.Errorf("synced with sync off: %d", files)
 	}
@@ -169,8 +185,10 @@ func TestFileSyncOnARealFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	f.SetSync(true)
+	defer func() { _ = f.Close() }() // clean-up at the end of the test
+	if err := f.SetSync(true); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.Write([]byte("a line\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -184,8 +202,10 @@ func benchmarkWrite(b *testing.B, sync bool) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	defer f.Close()
-	f.SetSync(sync)
+	defer func() { _ = f.Close() }() // clean-up at the end of the test
+	if err := f.SetSync(sync); err != nil {
+		b.Fatal(err)
+	}
 	line := []byte(`{"time":"2026-11-22T00:00:00Z","request_id":"0123456789abcdef","client":"app","face":"transit","key":"k","op":"decrypt","result":"ok"}` + "\n")
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -210,7 +230,7 @@ func TestFileRefusesWhileTheDirectoryCannotBeSynced(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { f.Close() })
+		t.Cleanup(func() { _ = f.Close() }) // the test is over with it
 		f.syncDir = func(string) error {
 			dirs++
 			if fail {
@@ -238,7 +258,9 @@ func TestFileRefusesWhileTheDirectoryCannotBeSynced(t *testing.T) {
 			t.Fatalf("after the directory can be synced again: %v", err)
 		}
 		before := dirs
-		f.Write([]byte("z\n"))
+		if _, err := f.Write([]byte("z\n")); err != nil {
+			t.Fatal(err)
+		}
 		if !strings.Contains(read(t, p), "z\n") || (f.maxBytes == 0 && dirs != before) {
 			t.Errorf("the directory is synced again for every line: %d, %d", before, dirs)
 		}
@@ -258,7 +280,9 @@ func TestFileRefusesWhileTheDirectoryCannotBeSynced(t *testing.T) {
 		if err := f.SetSync(true); err != nil {
 			t.Fatal(err)
 		}
-		f.Write([]byte("aaaaaaaa\n"))
+		if _, err := f.Write([]byte("aaaaaaaa\n")); err != nil {
+			t.Fatal(err)
+		}
 		fail = true
 		refused(t, f, p, "bbbbbbbb\n")
 		recovers(t, f, p, "bbbbbbbb\n")
@@ -269,7 +293,9 @@ func TestFileRefusesWhileTheDirectoryCannotBeSynced(t *testing.T) {
 		if err := f.SetSync(true); err != nil {
 			t.Fatal(err)
 		}
-		f.Write([]byte("before\n"))
+		if _, err := f.Write([]byte("before\n")); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.Rename(p, p+".moved"); err != nil {
 			t.Fatal(err)
 		}

@@ -63,15 +63,21 @@ func TestInitModesAndNoOverwrite(t *testing.T) {
 func TestLoadRefusesWhatIsNotSafe(t *testing.T) {
 	_, dir := newCA(t)
 	kp := filepath.Join(dir, "ca.key")
-	os.Chmod(kp, 0o640)
+	if err := os.Chmod(kp, 0o640); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := Load(dir, nil); err == nil || !strings.Contains(err.Error(), "cannot read") {
 		t.Errorf("a key readable by the group: %v", err)
 	}
-	os.Chmod(kp, 0o600)
+	if err := os.Chmod(kp, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	// the key of another authority with the certificate of this one
 	_, dir2 := newCA(t)
 	b, _ := os.ReadFile(filepath.Join(dir2, "ca.key"))
-	os.WriteFile(kp, b, 0o600)
+	if err := os.WriteFile(kp, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := Load(dir, nil); err == nil || !strings.Contains(err.Error(), "not the key") {
 		t.Errorf("a key that does not match: %v", err)
 	}
@@ -201,7 +207,7 @@ func TestMutualTLS13(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	defer func() { _ = l.Close() }() // clean-up at the end of the test
 	got := make(chan string, 1)
 	go func() {
 		conn, err := l.Accept()
@@ -209,7 +215,7 @@ func TestMutualTLS13(t *testing.T) {
 			got <- "accept: " + err.Error()
 			return
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }() // clean-up at the end of the test
 		tc := conn.(*tls.Conn)
 		if err := tc.Handshake(); err != nil {
 			got <- "handshake: " + err.Error()
@@ -221,7 +227,7 @@ func TestMutualTLS13(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn.Close()
+	_ = conn.Close() // clean-up; the test is over with it
 	if who := <-got; who != "demo" {
 		t.Errorf("the server saw %q", who)
 	}
@@ -341,7 +347,9 @@ func TestSealedKeyIsNoSecretAndOpensOnlyWithTheToken(t *testing.T) {
 	}
 	// a damaged sealed file
 	bad := []byte(strings.Replace(string(sealed), "ecies2.", "ecies2.00", 1))
-	os.WriteFile(filepath.Join(dir, "ca.key.sealed"), bad, 0o644)
+	if err := os.WriteFile(filepath.Join(dir, "ca.key.sealed"), bad, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := Load(dir, tok); err == nil {
 		t.Error("a damaged sealed key opened")
 	}
@@ -386,13 +394,17 @@ func TestLoadReadsASEC1Key(t *testing.T) {
 		t.Errorf("a certificate signed with the SEC1 key does not verify: %v", err)
 	}
 	// not a key at all, and a key of another curve
-	os.WriteFile(kp, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: []byte("junk")}), 0o600)
+	if err := os.WriteFile(kp, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: []byte("junk")}), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := Load(dir, nil); err == nil || !strings.Contains(err.Error(), "SEC1") {
 		t.Errorf("a damaged key: %v", err)
 	}
 	p384, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	der, _ = x509.MarshalECPrivateKey(p384)
-	os.WriteFile(kp, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600)
+	if err := os.WriteFile(kp, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := Load(dir, nil); err == nil || !strings.Contains(err.Error(), "P-256") {
 		t.Errorf("a P-384 key: %v", err)
 	}

@@ -45,13 +45,19 @@ func newRig(t *testing.T) *rig {
 	files := map[string]string{}
 	for i, n := range []string{"m1", "m2", "m3", "m4", "m5"} {
 		p := filepath.Join(dir, n)
-		os.WriteFile(p, []byte(strings.Repeat(string(rune('1'+i)), 64)), 0o600)
+		if err := os.WriteFile(p, []byte(strings.Repeat(string(rune('1'+i)), 64)), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		files[n] = p
 	}
-	os.WriteFile(filepath.Join(dir, "secret"), []byte(secret+"\n"), 0o600)
+	if err := os.WriteFile(filepath.Join(dir, "secret"), []byte(secret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	rk, _ := rsa.GenerateKey(rand.Reader, 2048)
 	der, _ := x509.MarshalPKIXPublicKey(&rk.PublicKey)
-	os.WriteFile(filepath.Join(dir, "cert.pub"), pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o644)
+	if err := os.WriteFile(filepath.Join(dir, "cert.pub"), pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	cfg, err := config.Parse([]byte(`
 kmsrest: {enabled: true, allow_any_audience: true}
 tokens: [{name: soft, type: soft, keys: {m1: ` + files["m1"] + `, m2: ` + files["m2"] + `, m3: ` + files["m3"] + `, m4: ` + files["m4"] + `, m5: ` + files["m5"] + `}}]
@@ -95,11 +101,11 @@ func (r *rig) token(form url.Values) (int, string) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }() // clean-up at the end of the test
 	var tk struct {
 		AccessToken string `json:"access_token"`
 	}
-	json.NewDecoder(resp.Body).Decode(&tk)
+	_ = json.NewDecoder(resp.Body).Decode(&tk) // the check that follows would show it
 	return resp.StatusCode, tk.AccessToken
 }
 
@@ -117,9 +123,9 @@ func (r *rig) do(method, path, bearer string, body any) (int, map[string]any, ht
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }() // clean-up at the end of the test
 	var out map[string]any
-	json.NewDecoder(resp.Body).Decode(&out)
+	_ = json.NewDecoder(resp.Body).Decode(&out) // the check that follows would show it
 	return resp.StatusCode, out, resp.Header
 }
 
@@ -300,8 +306,10 @@ func TestVersionsDiscoveryAndHandles(t *testing.T) {
 		t.Fatal(err)
 	}
 	var d map[string]any
-	json.NewDecoder(resp.Body).Decode(&d)
-	resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(&d); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close() // clean-up; the test is over with it
 	if resp.StatusCode != 200 || !strings.HasSuffix(d["token_endpoint"].(string), tokenSuffix) {
 		t.Errorf("discovery: %d %v", resp.StatusCode, d)
 	}
@@ -463,7 +471,9 @@ func TestTokenDiesWithItsCredential(t *testing.T) {
 	}
 	// a new secret for app-client: its token ends, the other client's does not, the old secret is no way in, the new one is
 	const fresh = "another-client-secret-of-the-test-0123456789"
-	os.WriteFile(r.cfg.Clients[0].OAuth.SecretFile, []byte(fresh+"\n"), 0o600)
+	if err := os.WriteFile(r.cfg.Clients[0].OAuth.SecretFile, []byte(fresh+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	reload()
 	r.log.Reset()
 	if st := status(app); st != 401 || !strings.Contains(r.log.String(), `"result":"credential_changed"`) {
@@ -489,7 +499,9 @@ func TestTokenDiesWithItsCredential(t *testing.T) {
 	other, _ := rsa.GenerateKey(rand.Reader, 2048)
 	der, _ := x509.MarshalPKIXPublicKey(&other.PublicKey)
 	cert = assertToken()
-	os.WriteFile(r.cfg.Clients[1].OAuth.PublicKeyFile, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o644)
+	if err := os.WriteFile(r.cfg.Clients[1].OAuth.PublicKeyFile, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	reload()
 	if status(cert) != 401 {
 		t.Error("the token of the replaced key is still good")

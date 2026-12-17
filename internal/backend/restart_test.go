@@ -47,7 +47,7 @@ func TestRestartReachesTheOtherTokensOfTheModule(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.broken = true
-	a.Derive("k", f.peer)
+	_, _ = a.Derive("k", f.peer) // the module is broken: this call meets it; what it answers is checked by the lines that follow
 	opens, closes := f.opens, f.closes
 	if _, err := b.Derive("k", f.peer); err != nil {
 		t.Fatalf("the other token: %v", err)
@@ -91,7 +91,7 @@ func TestRestartsArePaced(t *testing.T) {
 	p.lib.pause = restartPause
 	for i := 0; i < 3; i++ {
 		f.broken = true
-		p.Derive("k", f.peer)
+		_, _ = p.Derive("k", f.peer) // the module is broken: this call meets it; what it answers is checked by the lines that follow
 	}
 	if f.finalized != 1 {
 		t.Errorf("finalised %d times", f.finalized)

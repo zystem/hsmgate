@@ -33,7 +33,13 @@ import (
 
 func cryptoRig(t *testing.T) *rig {
 	dir := t.TempDir()
-	write := func(n, v string) string { p := filepath.Join(dir, n); os.WriteFile(p, []byte(v), 0o600); return p }
+	write := func(n, v string) string {
+		p := filepath.Join(dir, n)
+		if err := os.WriteFile(p, []byte(v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
 	k1 := write("k1", strings.Repeat("01", 32))
 	k2 := write("k2", strings.Repeat("02", 32))
 	k3 := write("k3", strings.Repeat("03", 32))
@@ -271,7 +277,7 @@ func TestParseBlobNeverPanics(t *testing.T) {
 		t.Fatalf("%q %d %q %v", n, v, txt, err)
 	}
 	for i := 0; i <= len(good); i++ {
-		parseBlob(good[:i])
+		_, _, _, _ = parseBlob(good[:i]) // no panic on any prefix; each is refused, and the refusal is not the point here
 	}
 	for _, b := range [][]byte{nil, []byte("HGK1"), []byte("HGK1\x00"), []byte("HGK1\xffab"), []byte("HGK1\x01a\x00\x00ecies2."), []byte("HGK1\x01a\x00\x00x")} {
 		if _, _, _, err := parseBlob(b); err == nil {
@@ -324,7 +330,7 @@ func FuzzRequestBody(f *testing.F) {
 		if err != nil {
 			return // a target the HTTP client refuses to send
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close() // clean-up; the test is over with it
 		if resp.StatusCode == 200 {
 			t.Fatalf("an unsigned %s was served", op)
 		}

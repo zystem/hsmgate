@@ -37,7 +37,9 @@ clients:
 `
 
 func writeConfig(t *testing.T, dir, head string) *config.Config {
-	os.WriteFile(filepath.Join(dir, "k"), []byte(strings.Repeat("22", 32)), 0o600)
+	if err := os.WriteFile(filepath.Join(dir, "k"), []byte(strings.Repeat("22", 32)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	body := strings.NewReplacer("%AUDIT%", filepath.Join(dir, "audit.log"), "%KEY%", filepath.Join(dir, "k")).Replace(keyConfig)
 	cfg, err := config.Parse([]byte(head + body))
 	if err != nil {
@@ -111,13 +113,13 @@ func TestRetryFollowsTheServiceNotTheStatusNumber(t *testing.T) {
 			w.Header().Set("X-Hsmgate-Retryable", "true")
 			w.Header().Set("Retry-After", "3")
 			w.WriteHeader(503)
-			io.WriteString(w, `{"errors":["token locked"]}`)
+			_, _ = io.WriteString(w, `{"errors":["token locked"]}`) // the check that follows would show it
 		case r.URL.Path == "/v1/transit/decrypt/apps":
-			io.WriteString(w, `{"data":{"plaintext":"aGk="}}`)
+			_, _ = io.WriteString(w, `{"data":{"plaintext":"aGk="}}`) // the check that follows would show it
 		default: // a refusal that will not pass, although it is also "an error"
 			w.Header().Set("X-Hsmgate-Retryable", "false")
 			w.WriteHeader(403)
-			io.WriteString(w, `{"errors":["permission denied"]}`)
+			_, _ = io.WriteString(w, `{"errors":["permission denied"]}`) // the check that follows would show it
 		}
 	}))
 	defer ts.Close()
@@ -194,7 +196,9 @@ func mk(t *testing.T, cn string, ca *ident, isCA, srv bool) ident {
 
 func writeKey(t *testing.T, path string, id ident) {
 	b, _ := x509.MarshalECPrivateKey(id.cert.PrivateKey.(*ecdsa.PrivateKey))
-	os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: b}), 0o600)
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: b}), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestMutualTLSFromFiles(t *testing.T) {
@@ -202,10 +206,16 @@ func TestMutualTLSFromFiles(t *testing.T) {
 	ca := mk(t, "ca", nil, true, false)
 	srv := mk(t, "hsmgate", &ca, false, true)
 	shop := mk(t, "shop", &ca, false, false)
-	os.WriteFile(filepath.Join(dir, "ca.pem"), ca.pem, 0o600)
-	os.WriteFile(filepath.Join(dir, "srv.pem"), srv.pem, 0o600)
+	if err := os.WriteFile(filepath.Join(dir, "ca.pem"), ca.pem, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "srv.pem"), srv.pem, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	writeKey(t, filepath.Join(dir, "srv.key"), srv)
-	os.WriteFile(filepath.Join(dir, "shop.pem"), shop.pem, 0o600)
+	if err := os.WriteFile(filepath.Join(dir, "shop.pem"), shop.pem, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	writeKey(t, filepath.Join(dir, "shop.key"), shop)
 	head := "listen: 127.0.0.1:0\ntls: {cert: " + filepath.Join(dir, "srv.pem") + ", key: " + filepath.Join(dir, "srv.key") + ", client_ca: " + filepath.Join(dir, "ca.pem") + "}\n"
 	s, err := server.New(writeConfig(t, dir, head), io.Discard)
@@ -213,8 +223,8 @@ func TestMutualTLSFromFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
-	go s.Serve(l)
-	defer s.HTTP.Close()
+	go func() { _ = s.Serve(l) }()        // ends with the server
+	defer func() { _ = s.HTTP.Close() }() // clean-up at the end of the test
 	addr := "https://" + l.Addr().String()
 
 	c, err := New(Config{Addr: addr, Key: "apps", CAFile: filepath.Join(dir, "ca.pem"), CertFile: filepath.Join(dir, "shop.pem"), KeyFile: filepath.Join(dir, "shop.key")})
@@ -237,7 +247,9 @@ func TestMutualTLSFromFiles(t *testing.T) {
 	}
 	// a CA the client does not know
 	other := mk(t, "other", nil, true, false)
-	os.WriteFile(filepath.Join(dir, "other.pem"), other.pem, 0o600)
+	if err := os.WriteFile(filepath.Join(dir, "other.pem"), other.pem, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	c3, _ := New(Config{Addr: addr, Key: "apps", CAFile: filepath.Join(dir, "other.pem"), CertFile: filepath.Join(dir, "shop.pem"), KeyFile: filepath.Join(dir, "shop.key")})
 	if _, _, err := c3.Encrypt(context.Background(), []byte("v"), "k8s/shop/a/b"); err == nil {
 		t.Error("a service whose certificate is not from the given CA was trusted")

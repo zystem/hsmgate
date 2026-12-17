@@ -10,6 +10,8 @@ import (
 	"net"
 	"os"
 	"time"
+
+	"github.com/zystem/hsmgate/internal/say"
 )
 
 const pingHelp = "Connects to the listener and exits 0 when it answers: a health check (a container, a Kubernetes probe) that never touches a token. Without -cert it is a TCP connect and needs no certificate. With -cert, -key and -ca it makes the whole TLS 1.3 handshake (the certificate of the service checked against the CA, a client certificate shown) and sends no request: use a certificate of the CA that no entry of clients: names, so that the probe has no rights and leaves no audit line."
@@ -19,7 +21,7 @@ func runPing(args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("ping", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "usage: hsmgate ping [-addr host:port] [-cert file -key file -ca file [-name server-name]]\n\n%s\n\n", pingHelp)
+		say.F(stderr, "usage: hsmgate ping [-addr host:port] [-cert file -key file -ca file [-name server-name]]\n\n%s\n\n", pingHelp)
 		fs.PrintDefaults()
 	}
 	addr := fs.String("addr", "127.0.0.1:8443", "address to connect to")
@@ -38,13 +40,13 @@ func runPing(args []string, stderr io.Writer) int {
 	if *cert == "" && *key == "" && *ca == "" {
 		err = pingTCP(*addr, *timeout)
 	} else if *cert == "" || *key == "" || *ca == "" {
-		fmt.Fprintln(stderr, "hsmgate: ping: -cert, -key and -ca go together")
+		say.Ln(stderr, "hsmgate: ping: -cert, -key and -ca go together")
 		return 2
 	} else {
 		err = pingTLS(*addr, *cert, *key, *ca, *name, *timeout)
 	}
 	if err != nil {
-		fmt.Fprintln(stderr, "hsmgate:", err)
+		say.Ln(stderr, "hsmgate:", err)
 		return 1
 	}
 	return 0
@@ -83,13 +85,17 @@ func pingTLS(addr, certFile, keyFile, caFile, name string, timeout time.Duration
 	if err != nil {
 		return err
 	}
-	defer c.Close()
-	c.SetDeadline(time.Now().Add(timeout))
+	defer func() { _ = c.Close() }() // opened to read only: nothing to flush
+	if err := c.SetDeadline(time.Now().Add(timeout)); err != nil {
+		return err
+	}
 	t := tls.Client(c, &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, ServerName: name, Certificates: []tls.Certificate{pair}, NextProtos: []string{"http/1.1"}})
 	if err := t.Handshake(); err != nil {
 		return err
 	}
-	c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	if err := c.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
+		return err
+	}
 	_, err = t.Read(make([]byte, 1))
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {

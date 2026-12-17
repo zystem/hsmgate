@@ -25,7 +25,9 @@ func TestOpenAuditSinks(t *testing.T) {
 	if err != nil || f != nil {
 		t.Fatalf("no file: %v %v", f, err)
 	}
-	w.Write([]byte("only-stdout\n"))
+	if _, err := w.Write([]byte("only-stdout\n")); err != nil {
+		t.Fatal(err)
+	}
 	if stdout.String() != "only-stdout\n" {
 		t.Errorf("stdout: %q", stdout.String())
 	}
@@ -36,8 +38,10 @@ func TestOpenAuditSinks(t *testing.T) {
 	if err != nil || f == nil {
 		t.Fatalf("file: %v", err)
 	}
-	w.Write([]byte("only-file\n"))
-	f.Close()
+	if _, err := w.Write([]byte("only-file\n")); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close() // clean-up; the test is over with it
 	if got, _ := os.ReadFile(p); string(got) != "only-file\n" || stdout.Len() != 0 {
 		t.Errorf("file %q, stdout %q", got, stdout.String())
 	}
@@ -47,15 +51,19 @@ func TestOpenAuditSinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.Write([]byte("both\n"))
-	f.Close()
+	if _, err := w.Write([]byte("both\n")); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close() // clean-up; the test is over with it
 	if got, _ := os.ReadFile(q); string(got) != "both\n" || stdout.String() != "both\n" {
 		t.Errorf("file %q, stdout %q", got, stdout.String())
 	}
 
 	var given bytes.Buffer // a writer given by a test wins and there is no file to reopen
 	f, w, _ = openAudit(sinkCfg(p, true), &given, &stdout)
-	w.Write([]byte("x"))
+	if _, err := w.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
 	if f != nil || given.String() != "x" {
 		t.Errorf("given writer ignored: %v %q", f, given.String())
 	}

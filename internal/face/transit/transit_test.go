@@ -55,13 +55,19 @@ func newRig(t *testing.T, mutate func(*config.Config, map[string]backend.Token))
 		t.Fatal(err)
 	}
 	var v vec
-	json.Unmarshal(raw, &v)
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	f1 := filepath.Join(dir, "k1")
-	os.WriteFile(f1, []byte(v.Master.Priv), 0o600)
+	if err := os.WriteFile(f1, []byte(v.Master.Priv), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	// a second key for version 2 (any other valid scalar)
 	f2 := filepath.Join(dir, "k2")
-	os.WriteFile(f2, []byte(strings.Repeat("0a", 32)), 0o600)
+	if err := os.WriteFile(f2, []byte(strings.Repeat("0a", 32)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg := &config.Config{
 		Tokens: []config.Token{{Name: "soft", Type: "soft", Keys: map[string]string{"m1": f1, "m2": f2}}},
 		Keys: map[string]config.Key{
@@ -108,9 +114,9 @@ func (r *rig) call(client, method, path string, body any) (int, map[string]any, 
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }() // clean-up at the end of the test
 	var out map[string]any
-	json.NewDecoder(resp.Body).Decode(&out)
+	_ = json.NewDecoder(resp.Body).Decode(&out) // the check that follows would show it
 	return resp.StatusCode, out, resp.Header
 }
 
@@ -344,7 +350,7 @@ func TestContextTooLongAndUnsafeRequestID(t *testing.T) {
 	req.Header.Set("X-Test-Client", "core")
 	req.Header.Set("X-Request-Id", "bad id\"},{\"x\":1")
 	resp, _ := http.DefaultClient.Do(req)
-	resp.Body.Close()
+	_ = resp.Body.Close() // clean-up; the test is over with it
 	if id := resp.Header.Get("X-Request-Id"); id == "" || strings.ContainsAny(id, " \"{") {
 		t.Errorf("request id %q", id)
 	}
@@ -369,7 +375,7 @@ func TestAuditFailureFailsClosed(t *testing.T) {
 		t.Fatalf("%d", st)
 	}
 	bw.broken = true
-	r.face.Audit.Write(audit.Event{}) // a write that fails marks the log unhealthy
+	_ = r.face.Audit.Write(audit.Event{}) // this write fails (the file is closed) and marks the log unhealthy
 	if st, _, h := r.call("openbao", "PUT", "/v1/transit/encrypt/bao-seal", body); st != 503 || h.Get("X-Hsmgate-Retryable") != "true" {
 		t.Errorf("broken log: %d", st)
 	}
@@ -435,7 +441,7 @@ func TestSizeLimits(t *testing.T) {
 	req, _ := http.NewRequest("PUT", r.srv.URL+"/v1/transit/encrypt/bao-seal", strings.NewReader(`{"plaintext":"`+b64("x")+`"}   garbage`))
 	req.Header.Set("X-Test-Client", "openbao")
 	resp, _ := http.DefaultClient.Do(req)
-	resp.Body.Close()
+	_ = resp.Body.Close() // clean-up; the test is over with it
 	if resp.StatusCode != 400 {
 		t.Errorf("trailing garbage: %d", resp.StatusCode)
 	}
@@ -466,7 +472,7 @@ func TestKeyInfoHasABudgetAndConcurrencyIsBounded(t *testing.T) {
 		req, _ := http.NewRequest("PUT", r2.srv.URL+"/v1/transit/decrypt/bao-seal", bytes.NewReader(b))
 		req.Header.Set("X-Test-Client", "openbao")
 		if resp, err := http.DefaultClient.Do(req); err == nil {
-			resp.Body.Close()
+			_ = resp.Body.Close() // clean-up; the test is over with it
 		}
 	}()
 	for i := 0; i < 200 && r2.face.Gate().Running() == 0; i++ { // wait until it really has the slot
@@ -499,7 +505,7 @@ func TestAdmissionIsAFiniteLine(t *testing.T) {
 		req, _ := http.NewRequest("PUT", r.srv.URL+"/v1/transit/decrypt/bao-seal", bytes.NewReader(body))
 		req.Header.Set("X-Test-Client", "openbao")
 		if resp, err := http.DefaultClient.Do(req); err == nil {
-			resp.Body.Close()
+			_ = resp.Body.Close() // clean-up; the test is over with it
 		}
 	}
 	var wg sync.WaitGroup
@@ -530,7 +536,7 @@ func TestReloadWaitsForRequestsInFlight(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		if resp, err := http.DefaultClient.Do(req); err == nil {
-			resp.Body.Close()
+			_ = resp.Body.Close() // clean-up; the test is over with it
 		}
 		close(finished)
 	}()

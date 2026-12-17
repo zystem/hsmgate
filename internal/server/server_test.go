@@ -58,7 +58,9 @@ func mk(t *testing.T, cn string, ca *ident, isCA, server bool) ident {
 
 func writeKeyPEM(t *testing.T, path string, id ident) {
 	b, _ := x509.MarshalECPrivateKey(id.cert.PrivateKey.(*ecdsa.PrivateKey))
-	os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: b}), 0o600)
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: b}), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestMutualTLSAndIdentity(t *testing.T) {
@@ -69,10 +71,16 @@ func TestMutualTLSAndIdentity(t *testing.T) {
 	stranger := mk(t, "nobody", &ca, false, false) // valid certificate, unknown to the policy
 	otherCA := mk(t, "other-ca", nil, true, false)
 	foreign := mk(t, "openbao", &otherCA, false, false)
-	os.WriteFile(filepath.Join(dir, "ca.pem"), ca.pem, 0o600)
-	os.WriteFile(filepath.Join(dir, "srv.pem"), srvCert.pem, 0o600)
+	if err := os.WriteFile(filepath.Join(dir, "ca.pem"), ca.pem, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "srv.pem"), srvCert.pem, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	writeKeyPEM(t, filepath.Join(dir, "srv.key"), srvCert)
-	os.WriteFile(filepath.Join(dir, "k1"), []byte(strings.Repeat("11", 32)), 0o600)
+	if err := os.WriteFile(filepath.Join(dir, "k1"), []byte(strings.Repeat("11", 32)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg := &config.Config{Listen: "127.0.0.1:0",
 		TLS:    config.TLS{Cert: filepath.Join(dir, "srv.pem"), Key: filepath.Join(dir, "srv.key"), ClientCA: filepath.Join(dir, "ca.pem")},
 		Tokens: []config.Token{{Name: "soft", Type: "soft", Keys: map[string]string{"m": filepath.Join(dir, "k1")}}},
@@ -88,8 +96,8 @@ func TestMutualTLSAndIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
-	go s.Serve(l)
-	defer s.HTTP.Close()
+	go func() { _ = s.Serve(l) }()        // ends with the server
+	defer func() { _ = s.HTTP.Close() }() // clean-up at the end of the test
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.x)
 	call := func(c *tls.Certificate, maxV uint16) (int, error) {
@@ -103,7 +111,7 @@ func TestMutualTLSAndIdentity(t *testing.T) {
 		if err != nil {
 			return 0, err
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close() // clean-up; the test is over with it
 		return resp.StatusCode, nil
 	}
 	if st, err := call(&good.cert, 0); err != nil || st != 200 {
@@ -131,7 +139,7 @@ func TestMutualTLSAndIdentity(t *testing.T) {
 		if err != nil {
 			return 0, err
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close() // clean-up; the test is over with it
 		return resp.StatusCode, nil
 	}
 	if _, err := alpn(nil, false); err == nil {
@@ -168,7 +176,9 @@ func TestMutualTLSAndIdentity(t *testing.T) {
 	}
 	// a replica that holds another key is refused
 	other := filepath.Join(dir, "k2")
-	os.WriteFile(other, []byte(strings.Repeat("22", 32)), 0o600)
+	if err := os.WriteFile(other, []byte(strings.Repeat("22", 32)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg3 := cfg2
 	cfg3.Tokens = append(append([]config.Token{}, cfg.Tokens...), config.Token{Name: "spare", Type: "soft", Keys: map[string]string{"m": other}})
 	cfg3.Keys = map[string]config.Key{"bao-seal": {AAD: config.AAD{Mode: "fixed"}, Versions: []config.Version{{Token: "soft", Label: "m", Replicas: []config.Replica{{Token: "spare", Label: "m"}}}}}}
@@ -185,10 +195,16 @@ func TestInsecureOnlyOnLoopback(t *testing.T) {
 }
 
 func baseConfig(t *testing.T, dir string, ca, srv ident) *config.Config {
-	os.WriteFile(filepath.Join(dir, "ca.pem"), ca.pem, 0o600)
-	os.WriteFile(filepath.Join(dir, "srv.pem"), srv.pem, 0o600)
+	if err := os.WriteFile(filepath.Join(dir, "ca.pem"), ca.pem, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "srv.pem"), srv.pem, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	writeKeyPEM(t, filepath.Join(dir, "srv.key"), srv)
-	os.WriteFile(filepath.Join(dir, "k1"), []byte(strings.Repeat("11", 32)), 0o600)
+	if err := os.WriteFile(filepath.Join(dir, "k1"), []byte(strings.Repeat("11", 32)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg := &config.Config{Listen: "127.0.0.1:0",
 		TLS:    config.TLS{Cert: filepath.Join(dir, "srv.pem"), Key: filepath.Join(dir, "srv.key"), ClientCA: filepath.Join(dir, "ca.pem")},
 		Tokens: []config.Token{{Name: "soft", Type: "soft", Keys: map[string]string{"m": filepath.Join(dir, "k1")}}},
@@ -213,8 +229,8 @@ func TestReplacedCAEndsAnOpenConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
-	go s.Serve(l)
-	defer s.HTTP.Close()
+	go func() { _ = s.Serve(l) }()        // ends with the server
+	defer func() { _ = s.HTTP.Close() }() // clean-up at the end of the test
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.x)
 	cl := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{NextProtos: []string{"http/1.1"}, RootCAs: pool, Certificates: []tls.Certificate{good.cert}}}} // keep-alive: one connection
@@ -226,15 +242,17 @@ func TestReplacedCAEndsAnOpenConnection(t *testing.T) {
 		if err != nil {
 			return -1 // the handshake itself was refused: access has ended as well, but not by the check under test
 		}
-		io.Copy(io.Discard, resp.Body) // read to the end, or the connection is not kept
-		resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body) // read to the end, or the connection is not kept
+		_ = resp.Body.Close()                 // clean-up; the test is over with it
 		return resp.StatusCode
 	}
 	if st := call(); st != 200 {
 		t.Fatalf("before: %d", st)
 	}
 	other := mk(t, "other-ca", nil, true, false)
-	os.WriteFile(cfg.TLS.ClientCA, other.pem, 0o600)
+	if err := os.WriteFile(cfg.TLS.ClientCA, other.pem, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Reload(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +361,9 @@ func TestTheSecondFaceOnTheSameListener(t *testing.T) {
 	good := mk(t, "openbao", &ca, false, false)
 	cfg := baseConfig(t, dir, ca, srvCert)
 	secretFile := filepath.Join(dir, "sigv4-secret")
-	os.WriteFile(secretFile, []byte("a-secret-for-signing-0123456789\n"), 0o600)
+	if err := os.WriteFile(secretFile, []byte("a-secret-for-signing-0123456789\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg.KMSJSON.Enabled = true
 	cfg.Keys["bao-seal"] = config.Key{KMSJSON: true, AAD: config.AAD{Mode: "fixed"}, Versions: cfg.Keys["bao-seal"].Versions}
 	cfg.Clients[0].SigV4 = &config.SigV4{AccessKeyID: "AKIDOPENBAOOPENBAO", SecretFile: secretFile}
@@ -356,8 +376,8 @@ func TestTheSecondFaceOnTheSameListener(t *testing.T) {
 		t.Fatal(err)
 	}
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
-	go s.Serve(l)
-	defer s.HTTP.Close()
+	go func() { _ = s.Serve(l) }()        // ends with the server
+	defer func() { _ = s.HTTP.Close() }() // clean-up at the end of the test
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.x)
 	cl := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{NextProtos: []string{"http/1.1"}, RootCAs: pool, Certificates: []tls.Certificate{good.cert}}}}
@@ -371,7 +391,7 @@ func TestTheSecondFaceOnTheSameListener(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }() // clean-up at the end of the test
 		b, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(b)
 	}
@@ -386,7 +406,9 @@ func TestTheSecondFaceOnTheSameListener(t *testing.T) {
 		t.Errorf("Transit next to it: %v", err)
 	}
 	// the secret is read when the generation is made: a new file content changes who can sign, at the reload
-	os.WriteFile(secretFile, []byte("another-secret-for-signing-9876543210\n"), 0o600)
+	if err := os.WriteFile(secretFile, []byte("another-secret-for-signing-9876543210\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if st, _ := kms("GetPublicKey", `{"KeyId":"bao-seal"}`, secret); st != 200 {
 		t.Errorf("before the reload the old secret still works: %d", st)
 	}
@@ -400,7 +422,9 @@ func TestTheSecondFaceOnTheSameListener(t *testing.T) {
 		t.Errorf("after the reload the new secret: %d", st)
 	}
 	// a secret file that others can read stops the reload, and nothing changes
-	os.Chmod(secretFile, 0o644)
+	if err := os.Chmod(secretFile, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Reload(cfg); err == nil {
 		t.Error("a world-readable secret file was accepted")
 	}
@@ -420,9 +444,13 @@ func TestClientWithoutACertificate(t *testing.T) {
 	good := mk(t, "openbao", &ca, false, false)
 	cfg := baseConfig(t, dir, ca, srvCert)
 	secretFile := filepath.Join(dir, "sdk-secret")
-	os.WriteFile(secretFile, []byte("a-long-secret-for-the-sdk-client-0123456789\n"), 0o600)
+	if err := os.WriteFile(secretFile, []byte("a-long-secret-for-the-sdk-client-0123456789\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg.KMSJSON.Enabled = true
-	os.WriteFile(filepath.Join(dir, "k2"), []byte(strings.Repeat("22", 32)), 0o600)
+	if err := os.WriteFile(filepath.Join(dir, "k2"), []byte(strings.Repeat("22", 32)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg.Tokens[0].Keys["m2"] = filepath.Join(dir, "k2") // every key of the configuration has a private key of its own
 	cfg.Keys["seal"] = config.Key{KMSJSON: true, KMSJSONUsage: config.UsageEncryptDecrypt, AAD: config.AAD{Mode: "fixed"}, Versions: []config.Version{{Token: "soft", Label: "m2"}}}
 	cfg.Clients = append(cfg.Clients, config.Client{Name: "sdk", Keys: map[string]config.Grant{"seal": {Ops: []string{"encrypt", "decrypt"}}},
@@ -435,8 +463,8 @@ func TestClientWithoutACertificate(t *testing.T) {
 		t.Fatal(err)
 	}
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
-	go s.Serve(l)
-	defer s.HTTP.Close()
+	go func() { _ = s.Serve(l) }()        // ends with the server
+	defer func() { _ = s.HTTP.Close() }() // clean-up at the end of the test
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.x)
 	bare := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{NextProtos: []string{"http/1.1"}, RootCAs: pool}}}
@@ -451,7 +479,7 @@ func TestClientWithoutACertificate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }() // clean-up at the end of the test
 		b, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(b)
 	}
@@ -462,7 +490,9 @@ func TestClientWithoutACertificate(t *testing.T) {
 		t.Fatalf("a client without a certificate: %d %s", st, out)
 	}
 	var enc struct{ CiphertextBlob string }
-	json.Unmarshal([]byte(out), &enc)
+	if err := json.Unmarshal([]byte(out), &enc); err != nil {
+		t.Fatal(err)
+	}
 	if st, out := kms(bare, "AKIDSDKSDKSDKSDK00", secret, "Decrypt", `{"CiphertextBlob":"`+enc.CiphertextBlob+`"}`); st != 200 || !strings.Contains(out, pt) {
 		t.Errorf("Decrypt: %d %s", st, out)
 	}
@@ -493,7 +523,9 @@ func TestACopyOfAKeyIsRefusedWhenTheFaceIsInUse(t *testing.T) {
 	ca := mk(t, "ca", nil, true, false)
 	srvCert := mk(t, "hsmgate", &ca, false, true)
 	cfg := baseConfig(t, dir, ca, srvCert)
-	os.WriteFile(filepath.Join(dir, "copy"), []byte(strings.Repeat("11", 32)), 0o600) // the content of k1
+	if err := os.WriteFile(filepath.Join(dir, "copy"), []byte(strings.Repeat("11", 32)), 0o600); err != nil {
+		t.Fatal(err)
+	} // the content of k1
 	cfg.Tokens[0].Keys["m2"] = filepath.Join(dir, "copy")
 	cfg.Keys["other"] = config.Key{Versions: []config.Version{{Token: "soft", Label: "m2"}}, AAD: config.AAD{Mode: "fixed"}}
 	if err := cfg.Validate(); err != nil {
@@ -510,7 +542,9 @@ func TestACopyOfAKeyIsRefusedWhenTheFaceIsInUse(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("the configuration alone cannot see a copy: %v", err)
 	}
-	os.WriteFile(filepath.Join(dir, "x"), []byte("a-secret-for-signing-0123456789\n"), 0o600)
+	if err := os.WriteFile(filepath.Join(dir, "x"), []byte("a-secret-for-signing-0123456789\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := New(cfg, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "same public key") {
 		t.Errorf("a copy of a key was accepted with the face in use: %v", err)
 	}

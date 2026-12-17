@@ -13,7 +13,7 @@ func TestLimitListener(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := newLimitListener(inner, 2)
-	defer l.Close()
+	defer func() { _ = l.Close() }() // clean-up at the end of the test
 	accepted := make(chan net.Conn, 4)
 	go func() {
 		for {
@@ -37,7 +37,7 @@ func TestLimitListener(t *testing.T) {
 	}
 	defer func() {
 		for _, c := range clients {
-			c.Close()
+			_ = c.Close() // clean-up; the test is over with it
 		}
 	}()
 	c1, c2 := <-accepted, <-accepted
@@ -46,13 +46,13 @@ func TestLimitListener(t *testing.T) {
 		t.Fatal("a third connection was accepted over the limit")
 	case <-time.After(200 * time.Millisecond):
 	}
-	c1.Close()
-	c1.Close() // closing twice gives back only one place
+	_ = c1.Close() // clean-up; the test is over with it
+	_ = c1.Close() // closing twice gives back only one place
 	select {
 	case c3 := <-accepted:
-		c3.Close()
+		_ = c3.Close() // clean-up; the test is over with it
 	case <-time.After(2 * time.Second):
 		t.Fatal("the third connection was not accepted after one closed")
 	}
-	c2.Close()
+	_ = c2.Close() // clean-up; the test is over with it
 }

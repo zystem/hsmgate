@@ -118,7 +118,7 @@ func VerifyJWT(tok string, pub *rsa.PublicKey, now time.Time, exp Expect) (Claim
 	var h struct {
 		Alg string `json:"alg"`
 	}
-	if json.Unmarshal(hdr, &h) != nil || (h.Alg != "RS256" && !(h.Alg == "PS256" && exp.PS256)) { // never "none", never a symmetric algorithm
+	if json.Unmarshal(hdr, &h) != nil || (h.Alg != "RS256" && (h.Alg != "PS256" || !exp.PS256)) { // never "none", never a symmetric algorithm
 		return Claims{}, ErrJWT
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
@@ -203,7 +203,7 @@ func Stamp(client, issuer string, material []byte, audiences ...string) string {
 		parts = append(parts, []byte(a))
 	}
 	for _, p := range parts {
-		fmt.Fprintf(h, "%d:", len(p))
+		_, _ = fmt.Fprintf(h, "%d:", len(p)) // a hash never fails to take bytes
 		h.Write(p)
 	}
 	return base64.RawURLEncoding.EncodeToString(h.Sum(nil))

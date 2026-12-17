@@ -30,7 +30,7 @@ func newMachine(t *testing.T) *machine {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { tty.Close() })
+	t.Cleanup(func() { _ = tty.Close() }) // read side of a pty; the test is over with it
 	m.tty = tty
 	m.s = system{
 		stdout: &m.out,

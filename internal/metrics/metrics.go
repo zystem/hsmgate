@@ -4,13 +4,13 @@
 package metrics
 
 import (
-	"fmt"
 	"io"
 	"sort"
 	"strings"
 	"sync"
 
 	"github.com/zystem/hsmgate/internal/audit"
+	"github.com/zystem/hsmgate/internal/say"
 )
 
 type key struct{ face, op, result string }
@@ -102,18 +102,18 @@ func (r *Registry) Write(w io.Writer, gauges []Gauge) {
 	fail := r.auditFail
 	r.mu.Unlock()
 
-	fmt.Fprintln(w, "# HELP hsmgate_requests_total Decisions of the service, by face and outcome class (basic) or by face, operation and result (full).")
-	fmt.Fprintln(w, "# TYPE hsmgate_requests_total counter")
+	say.Ln(w, "# HELP hsmgate_requests_total Decisions of the service, by face and outcome class (basic) or by face, operation and result (full).")
+	say.Ln(w, "# TYPE hsmgate_requests_total counter")
 	for i, k := range keys {
 		if r.full {
-			fmt.Fprintf(w, "hsmgate_requests_total{face=%q,op=%q,result=%q} %d\n", k.face, k.op, k.result, counts[i])
+			say.F(w, "hsmgate_requests_total{face=%q,op=%q,result=%q} %d\n", k.face, k.op, k.result, counts[i])
 		} else {
-			fmt.Fprintf(w, "hsmgate_requests_total{face=%q,outcome=%q} %d\n", k.face, k.result, counts[i])
+			say.F(w, "hsmgate_requests_total{face=%q,outcome=%q} %d\n", k.face, k.result, counts[i])
 		}
 	}
-	fmt.Fprintln(w, "# HELP hsmgate_audit_write_failures_total Audit lines that could not be written.")
-	fmt.Fprintln(w, "# TYPE hsmgate_audit_write_failures_total counter")
-	fmt.Fprintf(w, "hsmgate_audit_write_failures_total %d\n", fail)
+	say.Ln(w, "# HELP hsmgate_audit_write_failures_total Audit lines that could not be written.")
+	say.Ln(w, "# TYPE hsmgate_audit_write_failures_total counter")
+	say.F(w, "hsmgate_audit_write_failures_total %d\n", fail)
 	seen := map[string]bool{}
 	for _, g := range gauges {
 		if !seen[g.Name] {
@@ -122,12 +122,12 @@ func (r *Registry) Write(w io.Writer, gauges []Gauge) {
 			if g.Counter {
 				kind = "counter"
 			}
-			fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s %s\n", g.Name, g.Help, g.Name, kind)
+			say.F(w, "# HELP %s %s\n# TYPE %s %s\n", g.Name, g.Help, g.Name, kind)
 		}
 		if g.Labels != "" {
-			fmt.Fprintf(w, "%s{%s} %g\n", g.Name, g.Labels, g.Value)
+			say.F(w, "%s{%s} %g\n", g.Name, g.Labels, g.Value)
 		} else {
-			fmt.Fprintf(w, "%s %g\n", g.Name, g.Value)
+			say.F(w, "%s %g\n", g.Name, g.Value)
 		}
 	}
 }

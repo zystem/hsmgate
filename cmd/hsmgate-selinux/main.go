@@ -10,11 +10,12 @@ package main
 
 import (
 	"flag"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+
+	"github.com/zystem/hsmgate/internal/say"
 )
 
 const makefile = "/usr/share/selinux/devel/Makefile"
@@ -40,8 +41,8 @@ type system struct {
 	stderr io.Writer
 }
 
-func (s system) say(format string, a ...any)  { fmt.Fprintf(s.stdout, format+"\n", a...) }
-func (s system) warn(format string, a ...any) { fmt.Fprintf(s.stderr, format+"\n", a...) }
+func (s system) say(format string, a ...any)  { say.F(s.stdout, format+"\n", a...) }
+func (s system) warn(format string, a ...any) { say.F(s.stderr, format+"\n", a...) }
 
 // relabel puts the labels of the policy on the files; a file that does not exist yet is no reason to stop.
 func (s system) relabel() {
@@ -77,7 +78,7 @@ func (s system) do(dir string, args []string) int {
 		s.warn("%v", err)
 		return 1
 	}
-	defer os.RemoveAll(work)
+	defer func() { _ = os.RemoveAll(work) }() // clean-up of a temporary path; a leftover is harmless
 	for _, f := range []string{"hsmgate.te", "hsmgate.fc", "hsmgate.if"} {
 		b, err := os.ReadFile(filepath.Join(dir, f)) // #nosec G304 -- the three files of the policy
 		if err != nil {

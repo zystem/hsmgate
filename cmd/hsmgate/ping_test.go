@@ -48,7 +48,7 @@ func TestPing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go s.Serve(l)
+	go func() { _ = s.Serve(l) }() // ends with the server
 	defer s.Close()
 	addr := l.Addr().String()
 	files := filepath.Join(dir, "clients")

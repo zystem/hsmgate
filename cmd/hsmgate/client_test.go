@@ -20,7 +20,9 @@ import (
 // the real service in development mode; the client is "shop", who may use contexts of the namespace shop only
 func service(t *testing.T) string {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "k"), []byte(strings.Repeat("33", 32)), 0o600)
+	if err := os.WriteFile(filepath.Join(dir, "k"), []byte(strings.Repeat("33", 32)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg, err := config.Parse([]byte("listen: 127.0.0.1:0\ninsecure_loopback_client: shop\naudit: {file: " + filepath.Join(dir, "a.log") + "}\n" +
 		"tokens: [{name: soft, type: soft, keys: {m: " + filepath.Join(dir, "k") + "}}]\n" +
 		"keys: {apps: {versions: [{token: soft, label: m}], aad: {mode: context, allow: [\"k8s/\"]}}}\n" +
@@ -53,11 +55,19 @@ func dec(t *testing.T, addr string, stdin string, args ...string) (code int, std
 func secretVolume(t *testing.T, fields map[string]string) string {
 	dir := t.TempDir()
 	real := filepath.Join(dir, "..2026_10_20_10_00_00.123")
-	os.Mkdir(real, 0o755)
-	os.Symlink("..2026_10_20_10_00_00.123", filepath.Join(dir, "..data"))
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("..2026_10_20_10_00_00.123", filepath.Join(dir, "..data")); err != nil {
+		t.Fatal(err)
+	}
 	for k, v := range fields {
-		os.WriteFile(filepath.Join(real, k), []byte(v), 0o644)
-		os.Symlink(filepath.Join("..data", k), filepath.Join(dir, k))
+		if err := os.WriteFile(filepath.Join(real, k), []byte(v), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join("..data", k), filepath.Join(dir, k)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return dir
 }
@@ -233,10 +243,10 @@ func TestInitContainerWaitsForALockedToken(t *testing.T) {
 		if atomic.AddInt32(&calls, 1) == 1 {
 			w.Header().Set("X-Hsmgate-Retryable", "true")
 			w.WriteHeader(503)
-			io.WriteString(w, `{"errors":["token locked"]}`)
+			_, _ = io.WriteString(w, `{"errors":["token locked"]}`) // the check that follows would show it
 			return
 		}
-		io.WriteString(w, `{"data":{"plaintext":"c2VjcmV0"}}`)
+		_, _ = io.WriteString(w, `{"data":{"plaintext":"c2VjcmV0"}}`) // the check that follows would show it
 	}))
 	defer ts.Close()
 	in := secretVolume(t, map[string]string{"f": "vault:v1:x"})
@@ -253,7 +263,7 @@ func TestInitContainerWaitsForALockedToken(t *testing.T) {
 	always := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Hsmgate-Retryable", "true")
 		w.WriteHeader(503)
-		io.WriteString(w, `{"errors":["token locked"]}`)
+		_, _ = io.WriteString(w, `{"errors":["token locked"]}`) // the check that follows would show it
 	}))
 	defer always.Close()
 	e.Reset()
@@ -295,7 +305,9 @@ func TestEncryptADirectoryAndDecryptItBack(t *testing.T) {
 		"keystore.p12":     binary,
 		".hidden":          []byte("not a field"),
 	})
-	os.Mkdir(filepath.Join(src, "subdir"), 0o755)
+	if err := os.Mkdir(filepath.Join(src, "subdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	code, out, errOut := enc(t, addr, "", "-in-dir", src, "-k8s", "shop/app-files", "-raw")
 	if code != 0 || strings.Contains(out, "s3cret") || strings.Contains(out, "test-password") {
 		t.Fatalf("%d\n%s\n%s", code, out, errOut)

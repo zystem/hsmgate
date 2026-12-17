@@ -41,7 +41,7 @@ func adminHandler(current func() map[string]backend.Token, log *audit.Log, metri
 		for _, n := range names {
 			st[n] = tokens[n].State()
 		}
-		json.NewEncoder(w).Encode(st)
+		_ = json.NewEncoder(w).Encode(st) // the client may have gone; nobody to tell
 	})
 	mux.HandleFunc("POST /unlock", func(w http.ResponseWriter, r *http.Request) {
 		// The PIN is read as bytes and never as a Go string (a string cannot be wiped): the body is read into a buffer of its own, the PIN is cut out of it as raw JSON and
@@ -72,7 +72,7 @@ func adminHandler(current func() map[string]backend.Token, log *audit.Log, metri
 		ev := audit.Event{Client: "admin", Face: "admin", Key: b.Token, Op: "unlock"}
 		if !ok {
 			ev.Result = "not_lockable"
-			log.Write(ev)
+			_ = log.Write(ev) // the call is refused either way; the log counts a failed line itself
 			http.Error(w, "this token takes no PIN", http.StatusBadRequest)
 			return
 		}
@@ -84,7 +84,7 @@ func adminHandler(current func() map[string]backend.Token, log *audit.Log, metri
 		}
 		if err := u.Unlock(pin); err != nil {
 			ev.Result = "refused"
-			log.Write(ev)
+			_ = log.Write(ev) // the call is refused either way; the log counts a failed line itself
 			http.Error(w, err.Error(), http.StatusForbidden)
 			return
 		}
@@ -94,7 +94,7 @@ func adminHandler(current func() map[string]backend.Token, log *audit.Log, metri
 			http.Error(w, "unlocked, but the audit log could not record the result: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]string{"state": u.State()})
+		_ = json.NewEncoder(w).Encode(map[string]string{"state": u.State()}) // the client may have gone; nobody to tell
 	})
 	return mux
 }
@@ -106,7 +106,7 @@ func (s *Server) ServeAdmin(path string) error {
 		if st.Mode()&os.ModeSocket == 0 {
 			return fmt.Errorf("admin_socket %s exists and is not a socket", path)
 		}
-		os.Remove(path)
+		_ = os.Remove(path) // clean-up on the error path; the first error is returned
 	}
 	// the socket is created with mode 0600 from the start, whatever the umask of the process
 	old := syscall.Umask(0o177)
@@ -116,10 +116,10 @@ func (s *Server) ServeAdmin(path string) error {
 		return err
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
-		l.Close()
+		_ = l.Close() // the error that made us stop is the one to report
 		return err
 	}
-	var h http.Handler = adminHandler(s.Tokens, s.audit, s.metricsHandler())
+	h := adminHandler(s.Tokens, s.audit, s.metricsHandler())
 	s.mu.RLock()
 	pprofOn := s.gen.cfg.Debug.Pprof
 	s.mu.RUnlock()

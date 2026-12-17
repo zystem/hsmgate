@@ -121,7 +121,7 @@ func (c *Client) do(ctx context.Context, op, path string, body any, out any) err
 		// a network failure may pass: the caller decides by Retryable
 		return &APIError{Op: op, Messages: []string{"cannot reach the service: " + shortNetErr(err)}, Retryable: true}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }() // the body was read; a failed close changes nothing
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode == http.StatusOK {
 		return json.Unmarshal(raw, out)

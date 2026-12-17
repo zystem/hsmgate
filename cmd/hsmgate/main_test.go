@@ -25,11 +25,15 @@ func TestMain(m *testing.M) {
 func TestSIGTERMIsACleanStop(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "c.yaml")
-	os.WriteFile(filepath.Join(dir, "k"), []byte(strings.Repeat("11", 32)), 0o600)
-	os.WriteFile(cfg, []byte("listen: 127.0.0.1:0\ninsecure_loopback_client: t\naudit: {file: "+filepath.Join(dir, "a.log")+"}\n"+
+	if err := os.WriteFile(filepath.Join(dir, "k"), []byte(strings.Repeat("11", 32)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, []byte("listen: 127.0.0.1:0\ninsecure_loopback_client: t\naudit: {file: "+filepath.Join(dir, "a.log")+"}\n"+
 		"tokens: [{name: soft, type: soft, keys: {m: "+filepath.Join(dir, "k")+"}}]\n"+
 		"keys: {k: {versions: [{token: soft, label: m}], aad: {mode: fixed}}}\n"+
-		"clients: [{name: t, identity: {cn: t}, keys: {k: {ops: [encrypt]}}}]\n"), 0o600)
+		"clients: [{name: t, identity: {cn: t}, keys: {k: {ops: [encrypt]}}}]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(os.Args[0], "serve", "-config", cfg)
 	cmd.Env = append(os.Environ(), "HSMGATE_RUN_MAIN=1")
 	stderr, _ := cmd.StderrPipe()
@@ -50,11 +54,11 @@ func TestSIGTERMIsACleanStop(t *testing.T) {
 		case l := <-lines:
 			ready = strings.Contains(l, "listening on")
 		case <-deadline:
-			cmd.Process.Kill()
+			_ = cmd.Process.Kill() // clean-up; the test is over with it
 			t.Fatal("the service did not start")
 		}
 	}
-	cmd.Process.Signal(syscall.SIGTERM)
+	_ = cmd.Process.Signal(syscall.SIGTERM) // clean-up; the test is over with it
 	// Read stderr to its end before Wait: Wait closes the pipe, and what is not read yet is lost.
 	var out []string
 	stuck := time.After(10 * time.Second)
@@ -65,7 +69,7 @@ func TestSIGTERMIsACleanStop(t *testing.T) {
 				out = append(out, l)
 			}
 		case <-stuck:
-			cmd.Process.Kill()
+			_ = cmd.Process.Kill() // clean-up; the test is over with it
 			t.Fatal("the service did not stop")
 		}
 	}
@@ -83,18 +87,22 @@ func TestSIGHUPReopensTheAuditFile(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "c.yaml")
 	logf := filepath.Join(dir, "a.log")
-	os.WriteFile(filepath.Join(dir, "k"), []byte(strings.Repeat("11", 32)), 0o600)
-	os.WriteFile(cfg, []byte("listen: 127.0.0.1:0\ninsecure_loopback_client: t\naudit: {file: "+logf+"}\n"+
+	if err := os.WriteFile(filepath.Join(dir, "k"), []byte(strings.Repeat("11", 32)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, []byte("listen: 127.0.0.1:0\ninsecure_loopback_client: t\naudit: {file: "+logf+"}\n"+
 		"tokens: [{name: soft, type: soft, keys: {m: "+filepath.Join(dir, "k")+"}}]\n"+
 		"keys: {k: {versions: [{token: soft, label: m}], aad: {mode: fixed}}}\n"+
-		"clients: [{name: t, identity: {cn: t}, keys: {k: {ops: [encrypt]}}}]\n"), 0o600)
+		"clients: [{name: t, identity: {cn: t}, keys: {k: {ops: [encrypt]}}}]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(os.Args[0], "serve", "-config", cfg)
 	cmd.Env = append(os.Environ(), "HSMGATE_RUN_MAIN=1")
 	stderr, _ := cmd.StderrPipe()
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }() // the service is stopped; its end is not the result
 	lines := make(chan string, 50)
 	go func() {
 		sc := bufio.NewScanner(stderr)
@@ -121,7 +129,7 @@ func TestSIGHUPReopensTheAuditFile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close() // clean-up; the test is over with it
 	}
 	count := func(p string) int {
 		b, _ := os.ReadFile(p)
@@ -135,7 +143,7 @@ func TestSIGHUPReopensTheAuditFile(t *testing.T) {
 	if err := os.Rename(logf, logf+".1"); err != nil { // what logrotate does
 		t.Fatal(err)
 	}
-	cmd.Process.Signal(syscall.SIGHUP)
+	_ = cmd.Process.Signal(syscall.SIGHUP) // clean-up; the test is over with it
 	for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		if _, err := os.Stat(logf); err == nil { // the reopen creates the file at the path
 			break

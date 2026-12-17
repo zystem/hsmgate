@@ -209,7 +209,7 @@ func (f *Face) token(w http.ResponseWriter, r *http.Request, s *snap, rid string
 	ev := audit.Event{TLSGroup: peer.TLSGroup(r), RequestID: rid, Face: face, Op: "token"}
 	refuse := func(status int, code, desc, result string) {
 		ev.Result = result
-		f.Audit.Write(ev)
+		_ = f.Audit.Write(ev) // the call is refused either way; the log counts a failed line itself
 		oauthError(w, status, code, desc)
 	}
 	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
@@ -261,14 +261,14 @@ func (f *Face) token(w http.ResponseWriter, r *http.Request, s *snap, rid string
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	json.NewEncoder(w).Encode(map[string]any{"access_token": tok, "token_type": "Bearer", "expires_in": int(exp.Sub(f.now()).Seconds())})
+	_ = json.NewEncoder(w).Encode(map[string]any{"access_token": tok, "token_type": "Bearer", "expires_in": int(exp.Sub(f.now()).Seconds())}) // the client may have gone; nobody to tell
 }
 
 func oauthError(w http.ResponseWriter, status int, code, desc string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]string{"error": code, "error_description": desc})
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": code, "error_description": desc}) // the client may have gone; nobody to tell
 }
 
 // ---- gRPC ----
@@ -316,8 +316,8 @@ func grpcReply(w http.ResponseWriter, msg []byte) {
 	frame := make([]byte, 5, 5+len(msg))
 	binary.BigEndian.PutUint32(frame[1:], uint32(len(msg))) // #nosec G115 -- a reply is small
 	frame = append(frame, msg...)
-	w.Write(frame)
-	kmsops.Wipe(frame) // a reply may hold a plaintext: the copy made here is zeroed once it has been handed over (the writer must not keep it)
+	_, _ = w.Write(frame) // the client may have gone; nobody to tell
+	kmsops.Wipe(frame)    // a reply may hold a plaintext: the copy made here is zeroed once it has been handed over (the writer must not keep it)
 	h.Set(http.TrailerPrefix+"Grpc-Status", "0")
 }
 
@@ -339,7 +339,7 @@ func (f *Face) call(w http.ResponseWriter, r *http.Request, s *snap, rid string)
 	}
 	refuse := func(code int, msg, result string) {
 		ev.Result = result
-		f.Audit.Write(ev)
+		_ = f.Audit.Write(ev) // the call is refused either way; the log counts a failed line itself
 		grpcFail(w, code, msg)
 	}
 	if r.ProtoMajor != 2 || !strings.HasPrefix(r.URL.Path, servicePath) {

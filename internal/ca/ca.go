@@ -105,7 +105,7 @@ func writeNew(path string, b []byte, mode os.FileMode) error {
 		return err
 	}
 	if _, err := f.Write(b); err != nil {
-		f.Close()
+		_ = f.Close() // the error that made us stop is the one to report
 		return err
 	}
 	return f.Close()
@@ -534,7 +534,7 @@ func (c *CA) record(r Request, tpl *x509.Certificate, o *Issued) error {
 		return err
 	}
 	if _, err := f.WriteString(line); err != nil {
-		f.Close()
+		_ = f.Close() // the error that made us stop is the one to report
 		return err
 	}
 	return f.Close()
@@ -572,7 +572,7 @@ func WriteFiles(o *Issued, certPath, keyPath, owner string) error {
 		return err
 	}
 	if err := writeNew(certPath, o.CertPEM, 0o644); err != nil {
-		os.Remove(keyPath)
+		_ = os.Remove(keyPath) // clean-up on the error path; the first error is returned
 		return err
 	}
 	if owner != "" {

@@ -107,7 +107,7 @@ func main() {
 	mod := module()
 	t, err := os.MkdirTemp("", "softhsmtest")
 	must(err, "temporary directory")
-	defer os.RemoveAll(t)
+	defer func() { _ = os.RemoveAll(t) }() // clean-up of a temporary path; a leftover is harmless
 	must(os.Mkdir(filepath.Join(t, "tokens"), 0o700), "tokens directory")
 	write(filepath.Join(t, "softhsm2.conf"), fmt.Sprintf("directories.tokendir = %s\nobjectstore.backend = file\n", filepath.Join(t, "tokens")), 0o600)
 	soft := []string{"SOFTHSM2_CONF=" + filepath.Join(t, "softhsm2.conf")}

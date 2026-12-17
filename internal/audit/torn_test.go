@@ -18,9 +18,13 @@ func TestFileEndsAnUnfinishedLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	f.Write([]byte("two\n"))
-	f.Write([]byte("three\n"))
+	defer func() { _ = f.Close() }() // clean-up at the end of the test
+	if _, err := f.Write([]byte("two\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte("three\n")); err != nil {
+		t.Fatal(err)
+	}
 	if got := read(t, p); got != "one\ntor\ntwo\nthree\n" {
 		t.Errorf("after a start: %q", got)
 	}
@@ -30,7 +34,9 @@ func TestFileEndsAnUnfinishedLine(t *testing.T) {
 	if err := f.Reopen(); err != nil {
 		t.Fatal(err)
 	}
-	f.Write([]byte("four\n"))
+	if _, err := f.Write([]byte("four\n")); err != nil {
+		t.Fatal(err)
+	}
 	if got := read(t, p); got != "cut\nfour\n" {
 		t.Errorf("after a reopen: %q", got)
 	}
@@ -43,8 +49,10 @@ func TestFileAfterAShortWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	f.Write([]byte("one\n"))
+	defer func() { _ = f.Close() }() // clean-up at the end of the test
+	if _, err := f.Write([]byte("one\n")); err != nil {
+		t.Fatal(err)
+	}
 	full := errors.New("no space left on device")
 	f.write = func(o *os.File, b []byte) (int, error) {
 		n, _ := o.Write(b[:2])
@@ -76,7 +84,7 @@ func TestFileModeUnderAStrictUmask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // clean-up at the end of the test
 	mode := func(path string) os.FileMode {
 		st, err := os.Stat(path)
 		if err != nil {
@@ -87,8 +95,12 @@ func TestFileModeUnderAStrictUmask(t *testing.T) {
 	if m := mode(p); m != 0o640 {
 		t.Errorf("a new file: %o", m)
 	}
-	f.Write([]byte("aaaaaa\n"))
-	f.Write([]byte("bbbbbb\n")) // rotates
+	if _, err := f.Write([]byte("aaaaaa\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte("bbbbbb\n")); err != nil {
+		t.Fatal(err)
+	} // rotates
 	if mode(p) != 0o640 || mode(p+".1") != 0o640 {
 		t.Errorf("after a rotation: %o and %o", mode(p), mode(p+".1"))
 	}
@@ -100,7 +112,7 @@ func TestFileModeUnderAStrictUmask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer g.Close()
+	defer func() { _ = g.Close() }() // clean-up at the end of the test
 	if m := mode(own); m != 0o600 {
 		t.Errorf("a file that was there: %o", m)
 	}
@@ -135,7 +147,7 @@ func TestFileWhoseEndCannotBeRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // clean-up at the end of the test
 	if _, err := f.Write([]byte("two\n")); err != nil {
 		t.Fatal(err)
 	}

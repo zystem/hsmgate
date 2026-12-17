@@ -63,7 +63,7 @@ func download(url string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }() // the body was read; a failed close changes nothing
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%s: %s", url, resp.Status)
 	}
@@ -160,7 +160,7 @@ func main() {
 	if err != nil {
 		fail("%v", err)
 	}
-	defer os.RemoveAll(tmp)
+	defer func() { _ = os.RemoveAll(tmp) }() // clean-up of a temporary path; a leftover is harmless
 	appimagetool, err := tool(appimagetoolURL, appimagetoolSHA256, env("TMPDIR", os.TempDir()))
 	if err != nil {
 		fail("%v", err)

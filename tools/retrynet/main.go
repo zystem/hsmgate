@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/zystem/hsmgate/internal/say"
 )
 
 var netPattern = regexp.MustCompile(`proxy\.golang\.org|sum\.golang\.org|stream error|unexpected EOF|TLS handshake timeout|connection reset|connection refused|i/o timeout|dial tcp|Temporary failure in name resolution|Could not resolve|Connection timed out|Failed to fetch|Read timed out|ReadTimeoutError|Max retries exceeded|502 Bad Gateway|503 Service|Service Unavailable`)
@@ -59,17 +61,17 @@ func run(args []string, c config, stdout, stderr io.Writer, sleep func(time.Dura
 				rc = code
 			}
 		} else {
-			fmt.Fprintln(stderr, "retrynet:", err) // the command could not be started: not the network's fault
+			say.Ln(stderr, "retrynet:", err) // the command could not be started: not the network's fault
 			return 127
 		}
 		if !netPattern.Match(buf.Bytes()) {
 			return rc // not the network: no second run
 		}
 		if n >= c.tries {
-			fmt.Fprintf(stderr, "retry-net: the network failed %d times, giving up\n", n)
+			say.F(stderr, "retry-net: the network failed %d times, giving up\n", n)
 			return rc
 		}
-		fmt.Fprintf(stderr, "retry-net: the network failed (run %d of %d), again in %ds: %s\n", n, c.tries, int(delay/time.Second), strings.Join(args, " "))
+		say.F(stderr, "retry-net: the network failed (run %d of %d), again in %ds: %s\n", n, c.tries, int(delay/time.Second), strings.Join(args, " "))
 		sleep(delay)
 		delay *= 2
 	}

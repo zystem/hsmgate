@@ -29,6 +29,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/zystem/hsmgate/internal/client"
+	"github.com/zystem/hsmgate/internal/say"
 )
 
 func env(name, def string) string {
@@ -222,7 +223,7 @@ func runEncrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	usage := func(err error) int { fmt.Fprintln(stderr, "hsmgate encrypt:", err); return 2 }
+	usage := func(err error) int { say.Ln(stderr, "hsmgate encrypt:", err); return 2 }
 	if err := io_.checkSingle(fs); err != nil {
 		return usage(err)
 	}
@@ -274,7 +275,7 @@ func runEncrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if !io_.multi() { // one value
 		plain, err := readValue(io_.in, stdin, stderr)
 		if err != nil {
-			fmt.Fprintln(stderr, "hsmgate encrypt:", err)
+			say.Ln(stderr, "hsmgate encrypt:", err)
 			return 1
 		}
 		defer wipe(plain)
@@ -282,12 +283,12 @@ func runEncrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			plain = trimOneNewline(plain)
 		}
 		if len(plain) == 0 {
-			fmt.Fprintln(stderr, "hsmgate encrypt: the value is empty")
+			say.Ln(stderr, "hsmgate encrypt: the value is empty")
 			return 1
 		}
 		ct, ver, err := seal(plain, io_.context)
 		if err != nil {
-			fmt.Fprintln(stderr, "hsmgate encrypt:", client.Explain(err, c.key, io_.context))
+			say.Ln(stderr, "hsmgate encrypt:", client.Explain(err, c.key, io_.context))
 			return 1
 		}
 		text := ct + "\n"
@@ -295,10 +296,10 @@ func runEncrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			text = fmt.Sprintf("apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\n  namespace: %s\ntype: Opaque\nstringData:\n  %s: %q\n", name, ns, field, ct)
 		}
 		if err := writeOut(io_.out, text, 0o644, stdout); err != nil {
-			fmt.Fprintln(stderr, "hsmgate encrypt:", err)
+			say.Ln(stderr, "hsmgate encrypt:", err)
 			return 1
 		}
-		fmt.Fprintf(stderr, "sealed under version %d of key %q with context %q\n", ver, c.key, io_.context)
+		say.F(stderr, "sealed under version %d of key %q with context %q\n", ver, c.key, io_.context)
 		return 0
 	}
 
@@ -312,7 +313,7 @@ func runEncrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if isUsage {
 			return usage(err)
 		}
-		fmt.Fprintln(stderr, "hsmgate encrypt:", err)
+		say.Ln(stderr, "hsmgate encrypt:", err)
 		return 1
 	}
 	type sealed struct {
@@ -323,13 +324,13 @@ func runEncrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	failed := false
 	for _, p := range pairs {
 		if manifest && !validField(p.name) {
-			fmt.Fprintf(stderr, "hsmgate encrypt: %s: %q is not a valid key of a Secret (letters, digits, - _ .)\n", p.in, p.name)
+			say.F(stderr, "hsmgate encrypt: %s: %q is not a valid key of a Secret (letters, digits, - _ .)\n", p.in, p.name)
 			failed = true
 			continue
 		}
 		plain, err := readValue(p.in, nil, stderr)
 		if err != nil {
-			fmt.Fprintf(stderr, "hsmgate encrypt: %s: %v\n", p.name, err)
+			say.F(stderr, "hsmgate encrypt: %s: %v\n", p.name, err)
 			failed = true
 			continue
 		}
@@ -337,7 +338,7 @@ func runEncrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			plain = trimOneNewline(plain)
 		}
 		if len(plain) == 0 {
-			fmt.Fprintf(stderr, "hsmgate encrypt: %s: the file is empty\n", p.in)
+			say.F(stderr, "hsmgate encrypt: %s: the file is empty\n", p.in)
 			failed = true
 			continue
 		}
@@ -345,7 +346,7 @@ func runEncrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		ct, _, err := seal(plain, ctx)
 		wipe(plain)
 		if err != nil {
-			fmt.Fprintf(stderr, "hsmgate encrypt: %s: %s\n", p.name, client.Explain(err, c.key, ctx))
+			say.F(stderr, "hsmgate encrypt: %s: %s\n", p.name, client.Explain(err, c.key, ctx))
 			failed = true
 			continue
 		}
@@ -355,7 +356,7 @@ func runEncrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if len(done) == 0 {
-		fmt.Fprintln(stderr, "hsmgate encrypt: no files to seal")
+		say.Ln(stderr, "hsmgate encrypt: no files to seal")
 		return 1
 	}
 	if manifest {
@@ -366,10 +367,10 @@ func runEncrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintf(&b, "  %s: %q\n", d.name, d.ct)
 		}
 		if err := writeOut(io_.out, b.String(), 0o644, stdout); err != nil {
-			fmt.Fprintln(stderr, "hsmgate encrypt:", err)
+			say.Ln(stderr, "hsmgate encrypt:", err)
 			return 1
 		}
-		fmt.Fprintf(stderr, "sealed %d file(s) under key %q, contexts %s<field>\n", len(done), c.key, prefix)
+		say.F(stderr, "sealed %d file(s) under key %q, contexts %s<field>\n", len(done), c.key, prefix)
 		return 0
 	}
 	var written []string
@@ -382,12 +383,12 @@ func runEncrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			}
 		}
 		for _, w := range written {
-			os.Remove(w)
+			_ = os.Remove(w) // clean-up on the error path; the first error is returned
 		}
-		fmt.Fprintf(stderr, "hsmgate encrypt: %s: cannot be written\n", d.out)
+		say.F(stderr, "hsmgate encrypt: %s: cannot be written\n", d.out)
 		return 1
 	}
-	fmt.Fprintf(stderr, "sealed %d file(s) under key %q, contexts %s<name of the ciphertext file>\n", len(done), c.key, prefix)
+	say.F(stderr, "sealed %d file(s) under key %q, contexts %s<name of the ciphertext file>\n", len(done), c.key, prefix)
 	return 0
 }
 
@@ -413,7 +414,7 @@ func validField(n string) bool {
 		return false
 	}
 	for _, r := range n {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_' && r != '.' {
 			return false
 		}
 	}
@@ -432,9 +433,9 @@ func readValue(in string, stdin io.Reader, stderr io.Writer) ([]byte, error) {
 	const max = 1 << 20
 	if in == "-" {
 		if f, ok := stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
-			fmt.Fprint(stderr, "value (not shown): ")
+			say.P(stderr, "value (not shown): ")
 			b, err := term.ReadPassword(int(f.Fd()))
-			fmt.Fprintln(stderr)
+			say.Ln(stderr)
 			return b, err
 		}
 		b, err := io.ReadAll(io.LimitReader(stdin, max+1))
@@ -479,7 +480,7 @@ func runDecrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	usage := func(err error) int { fmt.Fprintln(stderr, "hsmgate decrypt:", err); return 2 }
+	usage := func(err error) int { say.Ln(stderr, "hsmgate decrypt:", err); return 2 }
 	if err := io_.checkSingle(fs); err != nil {
 		return usage(err)
 	}
@@ -503,21 +504,24 @@ func runDecrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if !io_.multi() { // one value
 		raw, err := readValue(io_.in, stdin, stderr)
 		if err != nil {
-			fmt.Fprintln(stderr, "hsmgate decrypt:", err)
+			say.Ln(stderr, "hsmgate decrypt:", err)
 			return 1
 		}
 		p, err := open(strings.TrimSpace(string(raw)), io_.context)
 		if err != nil {
-			fmt.Fprintln(stderr, "hsmgate decrypt:", client.Explain(err, c.key, io_.context))
+			say.Ln(stderr, "hsmgate decrypt:", client.Explain(err, c.key, io_.context))
 			return 1
 		}
 		defer wipe(p)
 		if io_.out == "-" {
-			stdout.Write(p)
+			if _, err := stdout.Write(p); err != nil {
+				say.Ln(stderr, "hsmgate decrypt:", err)
+				return 1
+			}
 			return 0
 		}
 		if err := writeAtomic(io_.out, p, 0o600); err != nil {
-			fmt.Fprintln(stderr, "hsmgate decrypt:", err)
+			say.Ln(stderr, "hsmgate decrypt:", err)
 			return 1
 		}
 		return 0
@@ -533,7 +537,7 @@ func runDecrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if isUsage {
 			return usage(err)
 		}
-		fmt.Fprintln(stderr, "hsmgate decrypt:", err)
+		say.Ln(stderr, "hsmgate decrypt:", err)
 		return 1
 	}
 	type opened struct {
@@ -550,20 +554,20 @@ func runDecrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	for _, p := range pairs {
 		raw, err := os.ReadFile(p.in)
 		if err != nil {
-			fmt.Fprintf(stderr, "hsmgate decrypt: %s: %v\n", p.name, err)
+			say.F(stderr, "hsmgate decrypt: %s: %v\n", p.name, err)
 			failed = true
 			continue
 		}
 		ct := strings.TrimSpace(string(raw))
 		if ct == "" {
-			fmt.Fprintf(stderr, "hsmgate decrypt: %s: the file is empty\n", p.name)
+			say.F(stderr, "hsmgate decrypt: %s: the file is empty\n", p.name)
 			failed = true
 			continue
 		}
 		ctx := prefix + p.name
 		v, err := open(ct, ctx)
 		if err != nil {
-			fmt.Fprintf(stderr, "hsmgate decrypt: %s: %s\n", p.name, client.Explain(err, c.key, ctx))
+			say.F(stderr, "hsmgate decrypt: %s: %s\n", p.name, client.Explain(err, c.key, ctx))
 			failed = true
 			continue
 		}
@@ -573,7 +577,7 @@ func runDecrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if len(items) == 0 {
-		fmt.Fprintln(stderr, "hsmgate decrypt: no ciphertext files")
+		say.Ln(stderr, "hsmgate decrypt: no ciphertext files")
 		return 1
 	}
 	var written []string
@@ -586,9 +590,9 @@ func runDecrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			}
 		}
 		for _, w := range written {
-			os.Remove(w)
+			_ = os.Remove(w) // clean-up on the error path; the first error is returned
 		}
-		fmt.Fprintf(stderr, "hsmgate decrypt: %s: cannot be written\n", it.out)
+		say.F(stderr, "hsmgate decrypt: %s: cannot be written\n", it.out)
 		return 1
 	}
 	names := make([]string, len(items))
@@ -596,7 +600,7 @@ func runDecrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		names[i] = it.name
 	}
 	sort.Strings(names)
-	fmt.Fprintf(stderr, "decrypted %d value(s): %s\n", len(items), strings.Join(names, ", "))
+	say.F(stderr, "decrypted %d value(s): %s\n", len(items), strings.Join(names, ", "))
 	return 0
 }
 
@@ -606,13 +610,13 @@ func writeAtomic(dst string, data []byte, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
+	defer func() { _ = os.Remove(tmp.Name()) }() // clean-up of a temporary path; a leftover is harmless
 	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
+		_ = tmp.Close() // the error that made us stop is the one to report
 		return err
 	}
 	if err := tmp.Chmod(mode); err != nil {
-		tmp.Close()
+		_ = tmp.Close() // the error that made us stop is the one to report
 		return err
 	}
 	if err := tmp.Close(); err != nil {

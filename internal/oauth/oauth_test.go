@@ -89,7 +89,7 @@ func TestReadRSAPublic(t *testing.T) {
 	pkix, _ := x509.MarshalPKIXPublicKey(&key.PublicKey)
 	write := func(name string, b []byte) string {
 		p := filepath.Join(dir, name)
-		os.WriteFile(p, b, 0o644)
+		_ = os.WriteFile(p, b, 0o644) // the check that follows would show it
 		return p
 	}
 	smallDER, _ := x509.MarshalPKIXPublicKey(&small.PublicKey)

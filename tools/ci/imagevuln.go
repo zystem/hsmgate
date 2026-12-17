@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/zystem/hsmgate/internal/say"
 )
 
 // imagevuln: ci imagevuln -image hsmgate:ci [-retry-net PATH]
@@ -26,7 +28,7 @@ func imagevuln(t *tool, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(work)
+	defer func() { _ = os.RemoveAll(work) }() // clean-up of a temporary path; a leftover is harmless
 	dest := filepath.Join(work, "hsmgate-image")
 
 	out, err := t.output("", nil, "docker", "create", *image)
@@ -39,7 +41,7 @@ func imagevuln(t *tool, args []string) error {
 	}
 	cpErr := t.show("", nil, "docker", "cp", id+":"+*inside, dest)
 	if rmErr := t.quiet("", nil, "docker", "rm", id); rmErr != nil {
-		fmt.Fprintln(t.stderr, "docker rm:", rmErr)
+		say.Ln(t.stderr, "docker rm:", rmErr)
 	}
 	if cpErr != nil {
 		return fmt.Errorf("docker cp: %w", cpErr)
@@ -48,7 +50,7 @@ func imagevuln(t *tool, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(t.stdout, "%s: %s\n", dest, bi.GoVersion)
+	say.F(t.stdout, "%s: %s\n", dest, bi.GoVersion)
 	govuln := []string{"go", "run", "golang.org/x/vuln/cmd/govulncheck@v1.9.0", "-mode=binary", dest}
 	if *retry != "" {
 		return t.show("", nil, *retry, govuln...)

@@ -44,11 +44,11 @@ func (p *plugin) do(method, path string, body any) (int, map[string]any, http.He
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }() // clean-up at the end of the test
 	dec := json.NewDecoder(resp.Body)
 	dec.UseNumber() // as the Vault API client does: latest_version must be a number, not a string
 	var out map[string]any
-	dec.Decode(&out)
+	_ = dec.Decode(&out) // the check that follows would show it
 	return resp.StatusCode, out, resp.Header
 }
 
