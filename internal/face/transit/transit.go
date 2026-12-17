@@ -114,29 +114,69 @@ func (f *Face) acquire(w http.ResponseWriter, r *http.Request) (release func(), 
 	return release, ok
 }
 
+// tcall is one request to a key of the face: what the answers need.
+type tcall struct {
+	f       *Face
+	w       http.ResponseWriter
+	r       *http.Request
+	client  string
+	name    string
+	op      string
+	ev      audit.Event
+	release func()
+}
+
+// done refuses a call: a refusal is written down as well as can be; it has nothing to withhold.
+func (c *tcall) done(status int, result string, msg string, retry bool) {
+	c.ev.Result = result
+	_ = c.f.Audit.Write(c.ev) // the call is refused either way; the log counts a failed line itself
+	fail(c.w, status, msg, retry)
+}
+
+// succeed answers only after the line that says so is written: with no log, nothing leaves.
+func (c *tcall) succeed(payload any) {
+	c.ev.Result = "ok"
+	if err := c.f.Audit.Write(c.ev); err != nil {
+		c.w.Header().Set("Retry-After", "5")
+		fail(c.w, 503, "audit log unavailable", true)
+		return
+	}
+	reply(c.w, 200, payload)
+}
+
+// health answers /v1/sys/health.
+func (f *Face) health(w http.ResponseWriter, r *http.Request) {
+	// The version is told to a peer with a verified client certificate only: when a client of the configuration may come without one (`no_cert`), the handshake lets such a peer
+	// reach this handler, and the exact version would tell it which known flaws apply. Everyone else gets the fixed word that clients of OpenBao accept.
+	version := "hsmgate"
+	if f.Version != "" && r.TLS != nil && len(r.TLS.VerifiedChains) > 0 {
+		version = f.Version
+	}
+	reply(w, 200, map[string]any{"initialized": true, "sealed": false, "standby": false, "version": version})
+}
+
+// tokenSelf answers the lookup and the renewal of a token.
+func (f *Face) tokenSelf(w http.ResponseWriter, r *http.Request) {
+	// a token is never an authentication here; a client the policy knows gets a token that never expires, so that nothing tries to renew it.
+	// A certificate the policy does not know is refused here, so that such a client fails at its start and not at its first key.
+	if _, ok := f.Identify(r); !ok {
+		_ = f.Audit.Write(audit.Event{TLSGroup: peer.TLSGroup(r), RequestID: requestID(r), Face: face, Op: "token-lookup", Result: "unauthenticated"}) // the call is refused either way; the log counts a failed line itself
+		fail(w, 403, "permission denied", false)
+		return
+	}
+	reply(w, 200, map[string]any{"data": map[string]any{"id": "hsmgate", "ttl": 0, "creation_ttl": 0, "renewable": false, "policies": []string{}},
+		"auth": map[string]any{"client_token": "hsmgate", "lease_duration": 2764800, "renewable": false}})
+}
+
 func (f *Face) serve(w http.ResponseWriter, r *http.Request) {
 	prefix := "/v1/" + f.Cfg.Transit.Mount + "/"
 	path := r.URL.Path
 	switch {
 	case path == "/v1/sys/health":
-		// The version is told to a peer with a verified client certificate only: when a client of the configuration may come without one (`no_cert`), the handshake lets such a peer
-		// reach this handler, and the exact version would tell it which known flaws apply. Everyone else gets the fixed word that clients of OpenBao accept.
-		version := "hsmgate"
-		if f.Version != "" && r.TLS != nil && len(r.TLS.VerifiedChains) > 0 {
-			version = f.Version
-		}
-		reply(w, 200, map[string]any{"initialized": true, "sealed": false, "standby": false, "version": version})
+		f.health(w, r)
 		return
 	case path == "/v1/auth/token/lookup-self" || path == "/v1/auth/token/renew-self":
-		// a token is never an authentication here; a client the policy knows gets a token that never expires, so that nothing tries to renew it.
-		// A certificate the policy does not know is refused here, so that such a client fails at its start and not at its first key.
-		if _, ok := f.Identify(r); !ok {
-			_ = f.Audit.Write(audit.Event{TLSGroup: peer.TLSGroup(r), RequestID: requestID(r), Face: face, Op: "token-lookup", Result: "unauthenticated"}) // the call is refused either way; the log counts a failed line itself
-			fail(w, 403, "permission denied", false)
-			return
-		}
-		reply(w, 200, map[string]any{"data": map[string]any{"id": "hsmgate", "ttl": 0, "creation_ttl": 0, "renewable": false, "policies": []string{}},
-			"auth": map[string]any{"client_token": "hsmgate", "lease_duration": 2764800, "renewable": false}})
+		f.tokenSelf(w, r)
 		return
 	case !strings.HasPrefix(path, prefix):
 		fail(w, 404, "unsupported path", false)
@@ -151,162 +191,185 @@ func (f *Face) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	op, name := parts[0], parts[1]
-	ev := audit.Event{TLSGroup: peer.TLSGroup(r), RequestID: rid, Client: client, Face: face, Key: name, Op: op}
-	// a refusal is written down as well as can be; it has nothing to withhold
-	done := func(status int, result string, msg string, retry bool) {
-		ev.Result = result
-		_ = f.Audit.Write(ev) // the call is refused either way; the log counts a failed line itself
-		fail(w, status, msg, retry)
-	}
-	// an answer is given only after the line that says so is written: with no log, nothing leaves
-	succeed := func(payload any) {
-		ev.Result = "ok"
-		if err := f.Audit.Write(ev); err != nil {
-			w.Header().Set("Retry-After", "5")
-			fail(w, 503, "audit log unavailable", true)
-			return
-		}
-		reply(w, 200, payload)
-	}
+	c := &tcall{f: f, w: w, r: r, client: client, name: name, op: op,
+		ev: audit.Event{TLSGroup: peer.TLSGroup(r), RequestID: rid, Client: client, Face: face, Key: name, Op: op}}
 	if !ok {
-		ev.Client, ev.Key, ev.Op = "", "", "unknown" // the path is the peer's, and with no certificate nobody is known: a long or odd name must not reach the log
-		done(403, "unauthenticated", "permission denied", false)
+		c.ev.Client, c.ev.Key, c.ev.Op = "", "", "unknown" // the path is the peer's, and with no certificate nobody is known: a long or odd name must not reach the log
+		c.done(403, "unauthenticated", "permission denied", false)
 		return
 	}
 	key, known := f.Cfg.Keys[name]
 	// a key the client has no grant for looks the same as one that does not exist
 	if !known || !f.Policy.Allowed(client, name) {
-		done(403, "forbidden", "permission denied", false)
+		c.done(403, "forbidden", "permission denied", false)
 		return
 	}
-	isOp := (op == "encrypt" || op == "decrypt" || op == "rewrap") && (r.Method == http.MethodPut || r.Method == http.MethodPost)
-	isKeys := op == "keys" && r.Method == http.MethodGet
+	isOp, isKeys := callKind(op, r.Method)
 	if !isOp && !isKeys {
-		done(404, "unsupported", "unsupported path", false)
+		c.done(404, "unsupported", "unsupported path", false)
 		return
 	}
+	c.admit(key, isKeys)
+}
+
+// callKind says whether a path and a method name a sealing call or the information of a key.
+func callKind(op, method string) (isOp, isKeys bool) {
+	isOp = (op == "encrypt" || op == "decrypt" || op == "rewrap") && (method == http.MethodPut || method == http.MethodPost)
+	isKeys = op == "keys" && method == http.MethodGet
+	return isOp, isKeys
+}
+
+// admit runs a call of a known key and a known kind: the audit log, the policy, a turn at the tokens.
+func (c *tcall) admit(key config.Key, isKeys bool) {
+	f := c.f
 	// fail closed: with no way to write the decision down nothing is done (a probe line says when the log works again)
-	if !f.Audit.Healthy() && f.Audit.Write(audit.Event{RequestID: rid, Face: face, Op: "audit-probe", Result: "probe"}) != nil {
-		w.Header().Set("Retry-After", "5")
-		fail(w, 503, "audit log unavailable", true)
+	if !f.Audit.Healthy() && f.Audit.Write(audit.Event{RequestID: c.ev.RequestID, Face: face, Op: "audit-probe", Result: "probe"}) != nil {
+		c.w.Header().Set("Retry-After", "5")
+		fail(c.w, 503, "audit log unavailable", true)
 		return
 	}
-	decision := f.Policy.Check(client, name, op)
+	decision := f.Policy.Check(c.client, c.name, c.op)
 	if isKeys {
-		decision = f.Policy.CheckMeta(client, name) // key information has a small budget of its own
+		decision = f.Policy.CheckMeta(c.client, c.name) // key information has a small budget of its own
 	}
 	switch decision {
 	case policy.Forbidden:
-		done(403, "forbidden", "permission denied", false)
+		c.done(403, "forbidden", "permission denied", false)
 		return
 	case policy.Throttled:
-		w.Header().Set("Retry-After", "5")
-		done(429, "throttled", "rate limit exceeded", true)
+		c.w.Header().Set("Retry-After", "5")
+		c.done(429, "throttled", "rate limit exceeded", true)
 		return
 	}
-	release, got := f.acquire(w, r)
+	release, got := f.acquire(c.w, c.r)
 	if !got {
-		ev.Result = "busy"
-		_ = f.Audit.Write(ev) // the call is refused either way; the log counts a failed line itself
+		c.ev.Result = "busy"
+		_ = f.Audit.Write(c.ev) // the call is refused either way; the log counts a failed line itself
 		return
 	}
 	defer release()
 	if isKeys {
-		f.keyInfo(w, name, key, succeed)
+		f.keyInfo(c.w, c.name, key, c.succeed)
 		return
 	}
-	var body struct {
-		Plaintext  *string `json:"plaintext"`
-		Ciphertext *string `json:"ciphertext"`
-		Context    *string `json:"context"`
+	c.data(key)
+}
+
+// sealBody is the body of encrypt, decrypt and rewrap.
+type sealBody struct {
+	Plaintext  *string `json:"plaintext"`
+	Ciphertext *string `json:"ciphertext"`
+	Context    *string `json:"context"`
+}
+
+// badBody answers a body that cannot be read.
+func (c *tcall) badBody(err error) {
+	var tooBig *http.MaxBytesError
+	if errors.As(err, &tooBig) {
+		c.done(413, "too_large", "request body too large", false)
+		return
 	}
+	c.done(400, "bad_request", "invalid request body", false)
+}
+
+// readBody reads the one JSON value of the body; false means the call was answered.
+func (c *tcall) readBody(max int) (sealBody, bool) {
+	var body sealBody
+	dec := json.NewDecoder(http.MaxBytesReader(c.w, c.r.Body, int64(4*max+4096)))
+	if err := dec.Decode(&body); err != nil {
+		c.badBody(err)
+		return body, false
+	}
+	// nothing but whitespace may follow the one JSON value
+	if _, err := dec.Token(); err != io.EOF {
+		c.badBody(err)
+		return body, false
+	}
+	return body, true
+}
+
+// data runs encrypt, decrypt and rewrap.
+func (c *tcall) data(key config.Key) {
 	max := key.MaxBytes
 	if max == 0 {
 		max = config.DefaultMaxBytes
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, int64(4*max+4096)))
-	if err := dec.Decode(&body); err != nil {
-		var tooBig *http.MaxBytesError
-		if errors.As(err, &tooBig) {
-			done(413, "too_large", "request body too large", false)
-			return
-		}
-		done(400, "bad_request", "invalid request body", false)
+	body, ok := c.readBody(max)
+	if !ok {
 		return
 	}
-	// nothing but whitespace may follow the one JSON value
-	if _, err := dec.Token(); err != io.EOF {
-		var tooBig *http.MaxBytesError
-		if errors.As(err, &tooBig) {
-			done(413, "too_large", "request body too large", false)
-			return
-		}
-		done(400, "bad_request", "invalid request body", false)
-		return
-	}
-	aad, msg, forbidden := f.aadOf(client, name, key, body.Context)
+	aad, msg, forbidden := c.f.aadOf(c.client, c.name, key, body.Context)
 	if key.AAD.Mode == "context" && utf8.Valid(aad) {
-		ev.Context = string(aad) // public by rule; a refused context is written down too
+		c.ev.Context = string(aad) // public by rule; a refused context is written down too
 	}
 	if forbidden {
-		done(403, "forbidden_context", "permission denied", false)
+		c.done(403, "forbidden_context", "permission denied", false)
 		return
 	}
 	if msg != "" {
-		done(400, "bad_context", msg, false)
+		c.done(400, "bad_context", msg, false)
 		return
 	}
-	switch op {
+	switch c.op {
 	case "encrypt":
-		if body.Plaintext == nil {
-			done(400, "bad_request", "missing plaintext", false)
-			return
-		}
-		plain, err := base64.StdEncoding.DecodeString(*body.Plaintext)
-		if err != nil {
-			done(400, "bad_request", "failed to base64-decode plaintext", false)
-			return
-		}
-		if len(plain) == 0 || len(plain) > max {
-			done(400, "bad_request", "invalid plaintext", false)
-			return
-		}
-		ct, ver, err := f.seal(key, plain, aad)
-		if err != nil {
-			f.failTokenErr(done, err)
-			return
-		}
-		succeed(map[string]any{"data": map[string]any{"ciphertext": ct, "key_version": ver}})
+		c.encrypt(key, body.Plaintext, aad, max)
 	case "decrypt", "rewrap":
-		if body.Ciphertext == nil {
-			done(400, "bad_request", "missing ciphertext", false)
-			return
-		}
-		if len(*body.Ciphertext) > 3*max+1024 { // the sealed text of max bytes is about 2.7 times as long in base64
-			done(400, "too_large", "ciphertext too large for this key", false)
-			return
-		}
-		plain, err := f.open(key, *body.Ciphertext, aad)
-		if err != nil {
-			f.failTokenErr(done, err)
-			return
-		}
-		defer wipe(plain)
-		if len(plain) > max {
-			done(400, "too_large", "invalid ciphertext: the data is larger than max_bytes of this key", false)
-			return
-		}
-		if op == "decrypt" {
-			succeed(map[string]any{"data": map[string]any{"plaintext": base64.StdEncoding.EncodeToString(plain)}})
-			return
-		}
-		ct, ver, err := f.seal(key, plain, aad)
-		if err != nil {
-			f.failTokenErr(done, err)
-			return
-		}
-		succeed(map[string]any{"data": map[string]any{"ciphertext": ct, "key_version": ver}})
+		c.reopen(key, body.Ciphertext, aad, max)
 	}
+}
+
+func (c *tcall) encrypt(key config.Key, plaintext *string, aad []byte, max int) {
+	if plaintext == nil {
+		c.done(400, "bad_request", "missing plaintext", false)
+		return
+	}
+	plain, err := base64.StdEncoding.DecodeString(*plaintext)
+	if err != nil {
+		c.done(400, "bad_request", "failed to base64-decode plaintext", false)
+		return
+	}
+	if len(plain) == 0 || len(plain) > max {
+		c.done(400, "bad_request", "invalid plaintext", false)
+		return
+	}
+	c.sealed(key, plain, aad)
+}
+
+// sealed seals plain and answers with the ciphertext.
+func (c *tcall) sealed(key config.Key, plain, aad []byte) {
+	ct, ver, err := c.f.seal(key, plain, aad)
+	if err != nil {
+		c.f.failTokenErr(c.done, err)
+		return
+	}
+	c.succeed(map[string]any{"data": map[string]any{"ciphertext": ct, "key_version": ver}})
+}
+
+// reopen runs decrypt, and rewrap: the same, and the plaintext sealed again with the latest version.
+func (c *tcall) reopen(key config.Key, ciphertext *string, aad []byte, max int) {
+	if ciphertext == nil {
+		c.done(400, "bad_request", "missing ciphertext", false)
+		return
+	}
+	if len(*ciphertext) > 3*max+1024 { // the sealed text of max bytes is about 2.7 times as long in base64
+		c.done(400, "too_large", "ciphertext too large for this key", false)
+		return
+	}
+	plain, err := c.f.open(key, *ciphertext, aad)
+	if err != nil {
+		c.f.failTokenErr(c.done, err)
+		return
+	}
+	defer wipe(plain)
+	if len(plain) > max {
+		c.done(400, "too_large", "invalid ciphertext: the data is larger than max_bytes of this key", false)
+		return
+	}
+	if c.op == "decrypt" {
+		c.succeed(map[string]any{"data": map[string]any{"plaintext": base64.StdEncoding.EncodeToString(plain)}})
+		return
+	}
+	c.sealed(key, plain, aad)
 }
 
 func wipe(b []byte) {
