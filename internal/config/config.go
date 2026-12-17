@@ -350,13 +350,53 @@ func isHex(s string, n int) bool {
 }
 
 // Validate checks the configuration as a whole. Ambiguity is an error: duplicate names, two clients with one identity, limits that read as "none" by accident.
+// The checks run in the order of the helpers below, and the first error is the one reported.
 func (c *Config) Validate() error {
 	if c.Transit.Mount == "" {
 		c.Transit.Mount = "transit"
 	}
+	if err := c.validateLimits(); err != nil {
+		return err
+	}
+	if err := c.validateAudit(); err != nil {
+		return err
+	}
+	if err := c.validateMetrics(); err != nil {
+		return err
+	}
+	if err := c.validateSeal(); err != nil {
+		return err
+	}
+	if err := c.validateTransportOptions(); err != nil {
+		return err
+	}
+	tokens, err := c.validateTokens()
+	if err != nil {
+		return err
+	}
+	if err := c.validateKeys(tokens); err != nil {
+		return err
+	}
+	if err := c.validateClients(); err != nil {
+		return err
+	}
+	if err := c.validateKMSJSON(); err != nil {
+		return err
+	}
+	if err := c.validateKMSGRPC(); err != nil {
+		return err
+	}
+	return c.validateKMSRest()
+}
+
+func (c *Config) validateLimits() error {
 	if c.Limits.MaxConcurrent < 0 || c.Limits.QueueSeconds < 0 || c.Limits.MaxConcurrent > 1024 || c.Limits.QueueSeconds > 60 || c.Limits.MaxConnections < 0 || c.Limits.MaxConnections > 65535 {
 		return fmt.Errorf("limits: max_concurrent 0..1024, queue_seconds 0..60 and max_connections 0..65535")
 	}
+	return nil
+}
+
+func (c *Config) validateAudit() error {
 	if c.Audit.MaxSizeMB < 0 || c.Audit.MaxFiles < 0 || c.Audit.MaxSizeMB > 1<<20 || c.Audit.MaxFiles > 1000 {
 		return fmt.Errorf("audit: max_size_mb 0..1048576 and max_files 0..1000")
 	}
@@ -372,6 +412,10 @@ func (c *Config) Validate() error {
 	if c.Audit.MaxSizeMB > 0 && c.Audit.MaxFiles == 0 {
 		c.Audit.MaxFiles = 5
 	}
+	return nil
+}
+
+func (c *Config) validateMetrics() error {
 	switch c.Metrics.Detail {
 	case "":
 		c.Metrics.Detail = "basic"
@@ -382,6 +426,10 @@ func (c *Config) Validate() error {
 	if c.Metrics.Enabled && c.AdminSocket == "" {
 		return fmt.Errorf("metrics.enabled needs admin_socket (the metrics are served on it, not on the network)")
 	}
+	return nil
+}
+
+func (c *Config) validateSeal() error {
 	if c.SealSuite == "" {
 		c.SealSuite = ecies.DefaultSuite
 	}
@@ -391,39 +439,62 @@ func (c *Config) Validate() error {
 	if c.RequireFIPS && !ecies.Approved(c.SealSuite) {
 		return fmt.Errorf("require_fips: seal_suite %s uses an algorithm that is not approved in a FIPS 140-3 module", c.SealSuite)
 	}
+	return nil
+}
+
+// validateTransportOptions: the options that need a TLS listener or the admin socket.
+func (c *Config) validateTransportOptions() error {
 	if c.TLS.RequirePostQuantum && c.InsecureLoopbackClient != "" {
 		return fmt.Errorf("tls.require_post_quantum: insecure_loopback_client serves plain HTTP, which has no key exchange to require")
 	}
 	if c.Debug.Pprof && c.AdminSocket == "" {
 		return fmt.Errorf("debug.pprof needs admin_socket (the profiles are served on it, not on the network)")
 	}
+	return nil
+}
+
+// validateTokens checks the tokens and returns them by name.
+func (c *Config) validateTokens() (map[string]Token, error) {
 	tokens := map[string]Token{}
 	for _, t := range c.Tokens {
 		if t.Name == "" || (t.Type != "soft" && t.Type != "pkcs11") {
-			return fmt.Errorf("token %q: type must be soft or pkcs11", t.Name)
+			return nil, fmt.Errorf("token %q: type must be soft or pkcs11", t.Name)
 		}
 		if _, dup := tokens[t.Name]; dup {
-			return fmt.Errorf("token %q is defined twice", t.Name)
+			return nil, fmt.Errorf("token %q is defined twice", t.Name)
 		}
-		if t.Type == "pkcs11" {
-			if t.Module == "" {
-				return fmt.Errorf("token %q: module is required", t.Name)
-			}
-			for label, id := range t.Keys {
-				if !isHex(id, 0) {
-					return fmt.Errorf("token %s key %s: the CKA_ID must be hex and not empty", t.Name, label)
-				}
-			}
-		}
-		// the PIN of a file goes to the card with nobody looking: it is bound to one card, not to a label that another card can carry
-		if t.Type == "pkcs11" && t.PinFile != "" && t.TokenSerial == "" {
-			return fmt.Errorf("token %s: pin_file needs token_serial (`pkcs11-tool --module %s -L` shows it as \"serial num\")", t.Name, t.Module)
+		if err := checkPKCS11Token(t); err != nil {
+			return nil, err
 		}
 		tokens[t.Name] = t
 	}
 	if err := oneNamePerModule(c.Tokens); err != nil {
-		return err
+		return nil, err
 	}
+	return tokens, nil
+}
+
+// checkPKCS11Token: the rules of a token that talks to a card (a soft token has none).
+func checkPKCS11Token(t Token) error {
+	if t.Type != "pkcs11" {
+		return nil
+	}
+	if t.Module == "" {
+		return fmt.Errorf("token %q: module is required", t.Name)
+	}
+	for label, id := range t.Keys {
+		if !isHex(id, 0) {
+			return fmt.Errorf("token %s key %s: the CKA_ID must be hex and not empty", t.Name, label)
+		}
+	}
+	// the PIN of a file goes to the card with nobody looking: it is bound to one card, not to a label that another card can carry
+	if t.PinFile != "" && t.TokenSerial == "" {
+		return fmt.Errorf("token %s: pin_file needs token_serial (`pkcs11-tool --module %s -L` shows it as \"serial num\")", t.Name, t.Module)
+	}
+	return nil
+}
+
+func (c *Config) validateKeys(tokens map[string]Token) error {
 	for name, k := range c.Keys {
 		if len(k.Versions) == 0 {
 			return fmt.Errorf("key %s: no versions", name)
@@ -431,35 +502,54 @@ func (c *Config) Validate() error {
 		if k.MaxBytes < 0 || k.MaxBytes > MaxBytesLimit {
 			return fmt.Errorf("key %s: max_bytes must be 0..%d", name, MaxBytesLimit)
 		}
-		for i, v := range k.Versions {
-			if v.Fingerprint != "" && !isHex(v.Fingerprint, 64) {
-				return fmt.Errorf("key %s version %d: fingerprint must be 64 hex digits", name, i+1)
-			}
-			for _, h := range v.Holders() {
-				t, ok := tokens[h.Token]
-				if !ok {
-					return fmt.Errorf("key %s version %d: unknown token %q", name, i+1, h.Token)
-				}
-				if _, ok := t.Keys[h.Label]; !ok {
-					return fmt.Errorf("key %s version %d: token %s has no key %q", name, i+1, h.Token, h.Label)
-				}
-			}
+		if err := checkVersions(name, k, tokens); err != nil {
+			return err
 		}
-		switch k.AAD.Mode {
-		case "fixed":
-		case "context":
-			if len(k.AAD.Allow) == 0 {
-				return fmt.Errorf("key %s: aad mode context needs allow patterns", name)
-			}
-			for _, a := range k.AAD.Allow {
-				if a == "" {
-					return fmt.Errorf("key %s: an empty allow pattern would allow every context", name)
-				}
-			}
-		default:
-			return fmt.Errorf("key %s: aad mode must be fixed or context", name)
+		if err := checkAAD(name, k); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+// checkVersions: every version of a key names a token that exists and holds a key of that label.
+func checkVersions(name string, k Key, tokens map[string]Token) error {
+	for i, v := range k.Versions {
+		if v.Fingerprint != "" && !isHex(v.Fingerprint, 64) {
+			return fmt.Errorf("key %s version %d: fingerprint must be 64 hex digits", name, i+1)
+		}
+		for _, h := range v.Holders() {
+			t, ok := tokens[h.Token]
+			if !ok {
+				return fmt.Errorf("key %s version %d: unknown token %q", name, i+1, h.Token)
+			}
+			if _, ok := t.Keys[h.Label]; !ok {
+				return fmt.Errorf("key %s version %d: token %s has no key %q", name, i+1, h.Token, h.Label)
+			}
+		}
+	}
+	return nil
+}
+
+func checkAAD(name string, k Key) error {
+	switch k.AAD.Mode {
+	case "fixed":
+	case "context":
+		if len(k.AAD.Allow) == 0 {
+			return fmt.Errorf("key %s: aad mode context needs allow patterns", name)
+		}
+		for _, a := range k.AAD.Allow {
+			if a == "" {
+				return fmt.Errorf("key %s: an empty allow pattern would allow every context", name)
+			}
+		}
+	default:
+		return fmt.Errorf("key %s: aad mode must be fixed or context", name)
+	}
+	return nil
+}
+
+func (c *Config) validateClients() error {
 	names := map[string]bool{}
 	idents := map[string]string{}
 	for _, cl := range c.Clients {
@@ -470,29 +560,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("client %q is defined twice", cl.Name)
 		}
 		names[cl.Name] = true
-		id := cl.Identity
-		set, ident := 0, ""
-		if id.URI != "" {
-			set++
-			ident = "uri:" + id.URI
-			if u, err := url.Parse(id.URI); err != nil || u.Scheme == "" {
-				return fmt.Errorf("client %s: identity.uri is not a URI", cl.Name)
-			}
-		}
-		if id.SHA256 != "" {
-			set++
-			ident = "sha256:" + strings.ToLower(id.SHA256)
-			if !isHex(id.SHA256, 64) {
-				return fmt.Errorf("client %s: identity.sha256 must be 64 hex digits", cl.Name)
-			}
-		}
-		if id.CN != "" {
-			set++
-			ident = "cn:" + id.CN
-		}
-		certless := set == 0 && cl.NoCertCredential() // identified by its signature or token alone
-		if set != 1 && !certless {
-			return fmt.Errorf("client %s: exactly one of identity.uri, identity.sha256, identity.cn is required (several would be an OR)", cl.Name)
+		ident, err := clientIdentity(cl)
+		if err != nil {
+			return err
 		}
 		if ident != "" {
 			if other, dup := idents[ident]; dup {
@@ -500,35 +570,69 @@ func (c *Config) Validate() error {
 			}
 			idents[ident] = cl.Name
 		}
-		for key, g := range cl.Keys {
-			if _, ok := c.Keys[key]; !ok {
-				return fmt.Errorf("client %s: unknown key %q", cl.Name, key)
+		if err := c.checkGrants(cl); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// clientIdentity returns the identity of a client as one string ("uri:…", "sha256:…", "cn:…"), or "" for a client that is known by its signature or token alone.
+func clientIdentity(cl Client) (string, error) {
+	id := cl.Identity
+	set, ident := 0, ""
+	if id.URI != "" {
+		set++
+		ident = "uri:" + id.URI
+		if u, err := url.Parse(id.URI); err != nil || u.Scheme == "" {
+			return "", fmt.Errorf("client %s: identity.uri is not a URI", cl.Name)
+		}
+	}
+	if id.SHA256 != "" {
+		set++
+		ident = "sha256:" + strings.ToLower(id.SHA256)
+		if !isHex(id.SHA256, 64) {
+			return "", fmt.Errorf("client %s: identity.sha256 must be 64 hex digits", cl.Name)
+		}
+	}
+	if id.CN != "" {
+		set++
+		ident = "cn:" + id.CN
+	}
+	certless := set == 0 && cl.NoCertCredential() // identified by its signature or token alone
+	if set != 1 && !certless {
+		return "", fmt.Errorf("client %s: exactly one of identity.uri, identity.sha256, identity.cn is required (several would be an OR)", cl.Name)
+	}
+	return ident, nil
+}
+
+// knownOps are the operations a client may be given on a key.
+var knownOps = []string{"encrypt", "decrypt", "rewrap", "derive", "sign", "verify", "generate_mac", "verify_mac"}
+
+// checkGrants: what a client may do with each key: the key exists, the rates and the operations are sane, the contexts fit the key.
+func (c *Config) checkGrants(cl Client) error {
+	for key, g := range cl.Keys {
+		if _, ok := c.Keys[key]; !ok {
+			return fmt.Errorf("client %s: unknown key %q", cl.Name, key)
+		}
+		if g.PerMinute < 0 || g.PerDay < 0 || g.PerMinute > maxRate || g.PerDay > maxRate {
+			return fmt.Errorf("client %s key %s: per_minute and per_day must be 0..%d (0 is no limit)", cl.Name, key, maxRate)
+		}
+		for _, op := range g.Ops {
+			if !slices.Contains(knownOps, op) {
+				return fmt.Errorf("client %s key %s: unknown op %q", cl.Name, key, op)
 			}
-			if g.PerMinute < 0 || g.PerDay < 0 || g.PerMinute > maxRate || g.PerDay > maxRate {
-				return fmt.Errorf("client %s key %s: per_minute and per_day must be 0..%d (0 is no limit)", cl.Name, key, maxRate)
-			}
-			for _, op := range g.Ops {
-				if op != "encrypt" && op != "decrypt" && op != "rewrap" && op != "derive" && op != "sign" && op != "verify" && op != "generate_mac" && op != "verify_mac" {
-					return fmt.Errorf("client %s key %s: unknown op %q", cl.Name, key, op)
-				}
-			}
-			if len(g.Contexts) > 0 && c.Keys[key].AAD.Mode != "context" {
-				return fmt.Errorf("client %s key %s: contexts only apply to a key in context mode", cl.Name, key)
-			}
-			for _, x := range g.Contexts {
-				if x == "" {
-					return fmt.Errorf("client %s key %s: an empty context prefix would allow every context", cl.Name, key)
-				}
+		}
+		if len(g.Contexts) > 0 && c.Keys[key].AAD.Mode != "context" {
+			return fmt.Errorf("client %s key %s: contexts only apply to a key in context mode", cl.Name, key)
+		}
+		for _, x := range g.Contexts {
+			if x == "" {
+				return fmt.Errorf("client %s key %s: an empty context prefix would allow every context", cl.Name, key)
 			}
 		}
 	}
-	if err := c.validateKMSJSON(); err != nil {
-		return err
-	}
-	if err := c.validateKMSGRPC(); err != nil {
-		return err
-	}
-	return c.validateKMSRest()
+	return nil
 }
 
 // MaxVersions is the most versions a key may have on a key-service face; a version number is written into a ciphertext blob in two bytes.
@@ -551,6 +655,34 @@ func (c *Config) validateKMSGRPC() error {
 	if g.TokenPath == "" {
 		g.TokenPath = "/oauth2/token"
 	}
+	if err := c.checkGRPCSettings(); err != nil {
+		return err
+	}
+	if err := checkFaceKeys("kmsgrpc", c.Keys, func(k Key) bool { return k.KMSGRPC }, g.Enabled); err != nil {
+		return err
+	}
+	issuers, err := c.checkJWTClients()
+	if err != nil {
+		return err
+	}
+	if len(issuers) > 0 && !g.AllowAnyAudience {
+		var missing []string
+		if len(g.TokenAudiences) == 0 {
+			missing = append(missing, "kmsgrpc.token_audiences")
+		}
+		if len(g.BearerAudiences) == 0 {
+			missing = append(missing, "kmsgrpc.bearer_audiences")
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("a client has a jwt credential: set %s (the values of \"aud\" that its JWT may carry), or kmsgrpc.allow_any_audience: true to take a JWT whatever it was signed for", strings.Join(missing, " and "))
+		}
+	}
+	return nil
+}
+
+// checkGRPCSettings: the audiences of both token faces, the names of the project, the location and the key ring, the path of the token endpoint.
+func (c *Config) checkGRPCSettings() error {
+	g := &c.KMSGRPC
 	for what, list := range map[string][]string{"token_audiences": g.TokenAudiences, "bearer_audiences": g.BearerAudiences, "audiences": c.KMSRest.Audiences} {
 		if what == "audiences" {
 			what = "kmsrest.audiences"
@@ -569,66 +701,80 @@ func (c *Config) validateKMSGRPC() error {
 	if !strings.HasPrefix(g.TokenPath, "/") || len(g.TokenPath) < 2 || len(g.TokenPath) > 100 || strings.ContainsAny(g.TokenPath, " ?#") || g.TokenPath == "/v1" || strings.HasPrefix(g.TokenPath, "/v1/") {
 		return fmt.Errorf("kmsgrpc.token_path must be a path such as /oauth2/token (not under /v1)")
 	}
+	return nil
+}
+
+// checkFaceKeys: the keys of a face that has no key agreement (kmsgrpc, kmsrest); the face that is switched on needs at least one key.
+func checkFaceKeys(face string, keys map[string]Key, on func(Key) bool, enabled bool) error {
 	any := false
-	for name, k := range c.Keys {
-		if k.KMSGRPC {
+	for name, k := range keys {
+		if on(k) {
 			any = true
 			if k.Usage() == UsageKeyAgreement {
-				return fmt.Errorf("key %s: kmsgrpc needs kmsjson_usage encrypt_decrypt, sign_verify or generate_verify_mac (that face has no key agreement)", name)
+				return fmt.Errorf("key %s: %s needs kmsjson_usage encrypt_decrypt, sign_verify or generate_verify_mac (that face has no key agreement)", name, face)
 			}
 		}
 	}
-	if g.Enabled && !any {
-		return fmt.Errorf("kmsgrpc.enabled but no key has kmsgrpc: true")
+	if enabled && !any {
+		return fmt.Errorf("%s.enabled but no key has %s: true", face, face)
 	}
+	return nil
+}
+
+// checkNoCertOps: a client that has no certificate may not derive or rewrap on a key.
+func checkNoCertOps(client, key string, g Grant) error {
+	for _, op := range g.Ops {
+		if op == "derive" || op == "rewrap" {
+			return fmt.Errorf("client %s key %s: a client without a certificate may not have the right %s", client, key, op)
+		}
+	}
+	return nil
+}
+
+// checkJWTClients checks the jwt credentials of the clients and returns the issuers by client.
+func (c *Config) checkJWTClients() (map[string]string, error) {
 	issuers := map[string]string{}
 	for _, cl := range c.Clients {
 		if cl.JWT == nil {
 			continue
 		}
-		j := cl.JWT
-		if !g.Enabled {
-			return fmt.Errorf("client %s has a jwt credential but kmsgrpc.enabled is false", cl.Name)
+		if !c.KMSGRPC.Enabled {
+			return nil, fmt.Errorf("client %s has a jwt credential but kmsgrpc.enabled is false", cl.Name)
 		}
-		if len(j.Issuer) < 3 || len(j.Issuer) > 200 || strings.Trim(j.Issuer, idChars+"@.") != "" {
-			return fmt.Errorf("client %s: jwt.issuer must be 3 to 200 letters, digits and @ . - _", cl.Name)
-		}
-		if j.PublicKeyFile == "" {
-			return fmt.Errorf("client %s: jwt.public_key_file is required", cl.Name)
-		}
-		if other, dup := issuers[j.Issuer]; dup {
-			return fmt.Errorf("clients %s and %s have the same jwt.issuer", other, cl.Name)
-		}
-		issuers[j.Issuer] = cl.Name
-		if _, err := (SigV4{AllowFrom: j.AllowFrom}).Prefixes(); err != nil {
-			return fmt.Errorf("client %s: jwt.%w", cl.Name, err)
-		}
-		if j.NoCert {
-			if len(j.AllowFrom) == 0 {
-				return fmt.Errorf("client %s: jwt.no_cert needs jwt.allow_from (a client without a certificate is held to listed addresses)", cl.Name)
-			}
-			for key, g := range cl.Keys {
-				if k := c.Keys[key]; !k.KMSGRPC || k.Usage() == UsageKeyAgreement {
-					return fmt.Errorf("client %s key %s: a client without a certificate may use only keys that are on the gRPC face", cl.Name, key)
-				}
-				for _, op := range g.Ops {
-					if op == "derive" || op == "rewrap" {
-						return fmt.Errorf("client %s key %s: a client without a certificate may not have the right %s", cl.Name, key, op)
-					}
-				}
-			}
+		if err := c.checkJWT(cl, issuers); err != nil {
+			return nil, err
 		}
 	}
-	if len(issuers) > 0 && !g.AllowAnyAudience {
-		var missing []string
-		if len(g.TokenAudiences) == 0 {
-			missing = append(missing, "kmsgrpc.token_audiences")
+	return issuers, nil
+}
+
+func (c *Config) checkJWT(cl Client, issuers map[string]string) error {
+	j := cl.JWT
+	if len(j.Issuer) < 3 || len(j.Issuer) > 200 || strings.Trim(j.Issuer, idChars+"@.") != "" {
+		return fmt.Errorf("client %s: jwt.issuer must be 3 to 200 letters, digits and @ . - _", cl.Name)
+	}
+	if j.PublicKeyFile == "" {
+		return fmt.Errorf("client %s: jwt.public_key_file is required", cl.Name)
+	}
+	if other, dup := issuers[j.Issuer]; dup {
+		return fmt.Errorf("clients %s and %s have the same jwt.issuer", other, cl.Name)
+	}
+	issuers[j.Issuer] = cl.Name
+	if _, err := (SigV4{AllowFrom: j.AllowFrom}).Prefixes(); err != nil {
+		return fmt.Errorf("client %s: jwt.%w", cl.Name, err)
+	}
+	if !j.NoCert {
+		return nil
+	}
+	if len(j.AllowFrom) == 0 {
+		return fmt.Errorf("client %s: jwt.no_cert needs jwt.allow_from (a client without a certificate is held to listed addresses)", cl.Name)
+	}
+	for key, g := range cl.Keys {
+		if k := c.Keys[key]; !k.KMSGRPC || k.Usage() == UsageKeyAgreement {
+			return fmt.Errorf("client %s key %s: a client without a certificate may use only keys that are on the gRPC face", cl.Name, key)
 		}
-		if len(g.BearerAudiences) == 0 {
-			missing = append(missing, "kmsgrpc.bearer_audiences")
-		}
-		if len(missing) > 0 {
-			return fmt.Errorf("a client has a jwt credential: set %s (the values of \"aud\" that its JWT may carry), or kmsgrpc.allow_any_audience: true to take a JWT whatever it was signed for", strings.Join(missing, " and "))
+		if err := checkNoCertOps(cl.Name, key, g); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -643,54 +789,19 @@ func (c *Config) validateKMSRest() error {
 	if len(r.Tenant) > 63 || strings.Trim(r.Tenant, idChars+".") != "" {
 		return fmt.Errorf("kmsrest.tenant must be 1 to 63 letters, digits, dots, dashes and underscores")
 	}
-	any := false
-	for name, k := range c.Keys {
-		if k.KMSRest {
-			any = true
-			if k.Usage() == UsageKeyAgreement {
-				return fmt.Errorf("key %s: kmsrest needs kmsjson_usage encrypt_decrypt, sign_verify or generate_verify_mac (that face has no key agreement)", name)
-			}
-		}
-	}
-	if r.Enabled && !any {
-		return fmt.Errorf("kmsrest.enabled but no key has kmsrest: true")
+	if err := checkFaceKeys("kmsrest", c.Keys, func(k Key) bool { return k.KMSRest }, r.Enabled); err != nil {
+		return err
 	}
 	ids := map[string]string{}
 	for _, cl := range c.Clients {
-		o := cl.OAuth
-		if o == nil {
+		if cl.OAuth == nil {
 			continue
 		}
 		if !r.Enabled {
 			return fmt.Errorf("client %s has an oauth credential but kmsrest.enabled is false", cl.Name)
 		}
-		if len(o.ClientID) < 3 || len(o.ClientID) > 100 || strings.Trim(o.ClientID, idChars+"@.") != "" {
-			return fmt.Errorf("client %s: oauth.client_id must be 3 to 100 letters, digits and @ . - _", cl.Name)
-		}
-		if (o.SecretFile == "") == (o.PublicKeyFile == "") {
-			return fmt.Errorf("client %s: oauth needs exactly one of secret_file and public_key_file", cl.Name)
-		}
-		if other, dup := ids[o.ClientID]; dup {
-			return fmt.Errorf("clients %s and %s have the same oauth.client_id", other, cl.Name)
-		}
-		ids[o.ClientID] = cl.Name
-		if _, err := (SigV4{AllowFrom: o.AllowFrom}).Prefixes(); err != nil {
-			return fmt.Errorf("client %s: oauth.%w", cl.Name, err)
-		}
-		if o.NoCert {
-			if len(o.AllowFrom) == 0 {
-				return fmt.Errorf("client %s: oauth.no_cert needs oauth.allow_from (a client without a certificate is held to listed addresses)", cl.Name)
-			}
-			for key, g := range cl.Keys {
-				if k := c.Keys[key]; !k.KMSRest || k.Usage() == UsageKeyAgreement {
-					return fmt.Errorf("client %s key %s: a client without a certificate may use only keys that are on the REST face", cl.Name, key)
-				}
-				for _, op := range g.Ops {
-					if op == "derive" || op == "rewrap" {
-						return fmt.Errorf("client %s key %s: a client without a certificate may not have the right %s", cl.Name, key, op)
-					}
-				}
-			}
+		if err := c.checkOAuth(cl, ids); err != nil {
+			return err
 		}
 	}
 	if len(r.Audiences) == 0 && !r.AllowAnyAudience {
@@ -698,6 +809,38 @@ func (c *Config) validateKMSRest() error {
 			if cl.OAuth != nil && cl.OAuth.PublicKeyFile != "" {
 				return fmt.Errorf("client %s proves itself with a key: set kmsrest.audiences (the values of \"aud\" that its assertion may carry: the token endpoint), or kmsrest.allow_any_audience: true to take an assertion whatever it was signed for", cl.Name)
 			}
+		}
+	}
+	return nil
+}
+
+func (c *Config) checkOAuth(cl Client, ids map[string]string) error {
+	o := cl.OAuth
+	if len(o.ClientID) < 3 || len(o.ClientID) > 100 || strings.Trim(o.ClientID, idChars+"@.") != "" {
+		return fmt.Errorf("client %s: oauth.client_id must be 3 to 100 letters, digits and @ . - _", cl.Name)
+	}
+	if (o.SecretFile == "") == (o.PublicKeyFile == "") {
+		return fmt.Errorf("client %s: oauth needs exactly one of secret_file and public_key_file", cl.Name)
+	}
+	if other, dup := ids[o.ClientID]; dup {
+		return fmt.Errorf("clients %s and %s have the same oauth.client_id", other, cl.Name)
+	}
+	ids[o.ClientID] = cl.Name
+	if _, err := (SigV4{AllowFrom: o.AllowFrom}).Prefixes(); err != nil {
+		return fmt.Errorf("client %s: oauth.%w", cl.Name, err)
+	}
+	if !o.NoCert {
+		return nil
+	}
+	if len(o.AllowFrom) == 0 {
+		return fmt.Errorf("client %s: oauth.no_cert needs oauth.allow_from (a client without a certificate is held to listed addresses)", cl.Name)
+	}
+	for key, g := range cl.Keys {
+		if k := c.Keys[key]; !k.KMSRest || k.Usage() == UsageKeyAgreement {
+			return fmt.Errorf("client %s key %s: a client without a certificate may use only keys that are on the REST face", cl.Name, key)
+		}
+		if err := checkNoCertOps(cl.Name, key, g); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -728,6 +871,38 @@ func (c *Config) UncheckedAudiences() []string {
 
 // validateKMSJSON: the second face has rules of its own.
 func (c *Config) validateKMSJSON() error {
+	if err := c.checkKMSJSONSettings(); err != nil {
+		return err
+	}
+	for name, k := range c.Keys {
+		k, err := checkKMSJSONKey(name, k)
+		if err != nil {
+			return err
+		}
+		c.Keys[name] = k
+	}
+	if err := c.distinctKeys(); err != nil {
+		return err
+	}
+	akids := map[string]string{}
+	for _, cl := range c.Clients {
+		if err := c.checkKMSJSONClient(cl, akids); err != nil {
+			return err
+		}
+	}
+	if c.KMSJSON.Enabled {
+		any := false
+		for _, k := range c.Keys {
+			any = any || k.KMSJSON
+		}
+		if !any {
+			return fmt.Errorf("kmsjson.enabled but no key has kmsjson: true")
+		}
+	}
+	return nil
+}
+
+func (c *Config) checkKMSJSONSettings() error {
 	if c.KMSJSON.Region == "" {
 		c.KMSJSON.Region = "local"
 	}
@@ -739,119 +914,155 @@ func (c *Config) validateKMSJSON() error {
 			return fmt.Errorf("kmsjson.region must be lowercase letters, digits and dashes")
 		}
 	}
-	for name, k := range c.Keys {
-		if k.OnAnyFace() {
-			// the name is read back from a key id ("name", "alias/name", an identifier ending in ":key/name", "name@N") and written into ciphertext blobs with a length byte
-			if len(name) == 0 || len(name) > 128 || strings.Trim(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-") != "" {
-				return fmt.Errorf("key %s: a key exposed on a key-service face is named with 1 to 128 letters, digits, dots, dashes and underscores", name)
-			}
-			if len(k.Versions) > MaxVersions {
-				return fmt.Errorf("key %s: a key exposed on a key-service face has at most %d versions", name, MaxVersions)
-			}
+	return nil
+}
+
+// checkKMSJSONKey checks one key against the key-service faces and returns it with the default of mac_hash filled in.
+func checkKMSJSONKey(name string, k Key) (Key, error) {
+	if k.OnAnyFace() {
+		// the name is read back from a key id ("name", "alias/name", an identifier ending in ":key/name", "name@N") and written into ciphertext blobs with a length byte
+		if len(name) == 0 || len(name) > 128 || strings.Trim(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-") != "" {
+			return k, fmt.Errorf("key %s: a key exposed on a key-service face is named with 1 to 128 letters, digits, dots, dashes and underscores", name)
 		}
-		if k.KMSJSONUsage != "" && !k.OnAnyFace() {
-			return fmt.Errorf("key %s: kmsjson_usage needs kmsjson: true (or kmsgrpc, kmsrest)", name)
+		if len(k.Versions) > MaxVersions {
+			return k, fmt.Errorf("key %s: a key exposed on a key-service face has at most %d versions", name, MaxVersions)
 		}
-		switch k.KMSJSONUsage {
-		case "", UsageKeyAgreement:
-			if k.OnAnyFace() && k.AAD.Mode != "fixed" {
-				return fmt.Errorf("key %s: kmsjson key agreement needs aad mode fixed (DeriveSharedSecret has no context, so a key in context mode would lose the isolation of its contexts); use kmsjson_usage: encrypt_decrypt for a key with contexts", name)
-			}
-		case UsageEncryptDecrypt:
-		case UsageSignVerify, UsageMAC:
-			// a private key signs, makes MACs or does ECDH, never two of them: see distinctKeys
-		default:
-			return fmt.Errorf("key %s: kmsjson_usage must be key_agreement, encrypt_decrypt, sign_verify or generate_verify_mac", name)
-		}
-		switch k.MACHash {
-		case "":
-			k.MACHash = "sha256"
-		case "sha256", "sha384", "sha512":
-		default:
-			return fmt.Errorf("key %s: mac_hash must be sha256, sha384 or sha512", name)
-		}
-		if k.MACHash != "sha256" && k.Usage() != UsageMAC {
-			return fmt.Errorf("key %s: mac_hash is for a key with kmsjson_usage generate_verify_mac", name)
-		}
-		c.Keys[name] = k
 	}
-	if err := c.distinctKeys(); err != nil {
+	if k.KMSJSONUsage != "" && !k.OnAnyFace() {
+		return k, fmt.Errorf("key %s: kmsjson_usage needs kmsjson: true (or kmsgrpc, kmsrest)", name)
+	}
+	if err := checkUsage(name, k); err != nil {
+		return k, err
+	}
+	switch k.MACHash {
+	case "":
+		k.MACHash = "sha256"
+	case "sha256", "sha384", "sha512":
+	default:
+		return k, fmt.Errorf("key %s: mac_hash must be sha256, sha384 or sha512", name)
+	}
+	if k.MACHash != "sha256" && k.Usage() != UsageMAC {
+		return k, fmt.Errorf("key %s: mac_hash is for a key with kmsjson_usage generate_verify_mac", name)
+	}
+	return k, nil
+}
+
+// checkUsage: the usage of a key on the key-service faces is one of the four, and key agreement needs a fixed AAD.
+func checkUsage(name string, k Key) error {
+	switch k.KMSJSONUsage {
+	case "", UsageKeyAgreement:
+		if k.OnAnyFace() && k.AAD.Mode != "fixed" {
+			return fmt.Errorf("key %s: kmsjson key agreement needs aad mode fixed (DeriveSharedSecret has no context, so a key in context mode would lose the isolation of its contexts); use kmsjson_usage: encrypt_decrypt for a key with contexts", name)
+		}
+	case UsageEncryptDecrypt:
+	case UsageSignVerify, UsageMAC:
+		// a private key signs, makes MACs or does ECDH, never two of them: see distinctKeys
+	default:
+		return fmt.Errorf("key %s: kmsjson_usage must be key_agreement, encrypt_decrypt, sign_verify or generate_verify_mac", name)
+	}
+	return nil
+}
+
+// checkKMSJSONClient: the rights of a client against the usage of each key, and its sigv4 credential.
+func (c *Config) checkKMSJSONClient(cl Client, akids map[string]string) error {
+	derives, err := c.checkRightsAgainstUsage(cl)
+	if err != nil {
 		return err
 	}
-	akids := map[string]string{}
-	for _, cl := range c.Clients {
-		derives := false
-		for key, g := range cl.Keys {
-			for _, op := range g.Ops {
-				k := c.Keys[key]
-				if (op == "sign" || op == "verify") && (!k.OnAnyFace() || k.Usage() != UsageSignVerify) {
-					return fmt.Errorf("client %s key %s: the right %s needs kmsjson: true and the usage sign_verify on the key", cl.Name, key, op)
-				}
-				if k.OnAnyFace() && k.Usage() == UsageSignVerify && op != "sign" && op != "verify" {
-					return fmt.Errorf("client %s key %s: a key with the usage sign_verify has the rights sign and verify only, not %s", cl.Name, key, op)
-				}
-				if (op == "generate_mac" || op == "verify_mac") && (!k.OnAnyFace() || k.Usage() != UsageMAC) {
-					return fmt.Errorf("client %s key %s: the right %s needs kmsjson: true and the usage generate_verify_mac on the key", cl.Name, key, op)
-				}
-				if k.OnAnyFace() && k.Usage() == UsageMAC && op != "generate_mac" && op != "verify_mac" {
-					return fmt.Errorf("client %s key %s: a key with the usage generate_verify_mac has the rights generate_mac and verify_mac only, not %s", cl.Name, key, op)
-				}
-				if op == "derive" {
-					derives = true
-					if !c.Keys[key].KMSJSON || c.Keys[key].Usage() != UsageKeyAgreement {
-						return fmt.Errorf("client %s key %s: the right derive needs kmsjson: true and the usage key_agreement on the key", cl.Name, key)
-					}
-				}
-			}
+	if cl.SigV4 != nil {
+		a := cl.SigV4
+		if len(a.AccessKeyID) < 16 || len(a.AccessKeyID) > 128 || strings.Trim(a.AccessKeyID, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789") != "" {
+			return fmt.Errorf("client %s: sigv4.access_key_id must be 16 to 128 letters and digits", cl.Name)
 		}
-		if cl.SigV4 != nil {
-			a := cl.SigV4
-			if len(a.AccessKeyID) < 16 || len(a.AccessKeyID) > 128 || strings.Trim(a.AccessKeyID, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789") != "" {
-				return fmt.Errorf("client %s: sigv4.access_key_id must be 16 to 128 letters and digits", cl.Name)
-			}
-			if a.SecretFile == "" {
-				return fmt.Errorf("client %s: sigv4.secret_file is required", cl.Name)
-			}
-			if other, dup := akids[a.AccessKeyID]; dup {
-				return fmt.Errorf("clients %s and %s have the same sigv4.access_key_id", other, cl.Name)
-			}
-			akids[a.AccessKeyID] = cl.Name
+		if a.SecretFile == "" {
+			return fmt.Errorf("client %s: sigv4.secret_file is required", cl.Name)
 		}
-		if derives && cl.SigV4 == nil {
-			return fmt.Errorf("client %s: derive needs a sigv4 credential", cl.Name)
+		if other, dup := akids[a.AccessKeyID]; dup {
+			return fmt.Errorf("clients %s and %s have the same sigv4.access_key_id", other, cl.Name)
 		}
-		if cl.SigV4 != nil {
-			if _, err := cl.SigV4.Prefixes(); err != nil {
-				return fmt.Errorf("client %s: sigv4.%w", cl.Name, err)
-			}
-			if cl.SigV4.NoCert {
-				if len(cl.SigV4.AllowFrom) == 0 {
-					return fmt.Errorf("client %s: sigv4.no_cert needs sigv4.allow_from (a client without a certificate is held to listed addresses)", cl.Name)
-				}
-				for key, g := range cl.Keys {
-					// the usage key_agreement (DeriveSharedSecret) needs a certificate: it opens whatever is sealed to the key and has no context to check
-					if k := c.Keys[key]; !k.KMSJSON || k.Usage() == UsageKeyAgreement {
-						return fmt.Errorf("client %s key %s: a client without a certificate may use keys with kmsjson_usage encrypt_decrypt, sign_verify or generate_verify_mac, not key_agreement", cl.Name, key)
-					}
-					for _, op := range g.Ops {
-						if op == "derive" || op == "rewrap" {
-							return fmt.Errorf("client %s key %s: a client without a certificate may not have the right %s", cl.Name, key, op)
-						}
-					}
-				}
-			}
+		akids[a.AccessKeyID] = cl.Name
+	}
+	if derives && cl.SigV4 == nil {
+		return fmt.Errorf("client %s: derive needs a sigv4 credential", cl.Name)
+	}
+	if cl.SigV4 != nil {
+		if err := c.checkSigV4Reach(cl); err != nil {
+			return err
 		}
-		if cl.SigV4 != nil && !c.KMSJSON.Enabled {
+		if !c.KMSJSON.Enabled {
 			return fmt.Errorf("client %s has a sigv4 credential but kmsjson.enabled is false", cl.Name)
 		}
 	}
-	if c.KMSJSON.Enabled {
-		any := false
-		for _, k := range c.Keys {
-			any = any || k.KMSJSON
+	return nil
+}
+
+// checkRightsAgainstUsage: sign and verify only on a sign_verify key, the MAC rights only on a MAC key, derive only on a key_agreement key. It tells whether the client derives.
+func (c *Config) checkRightsAgainstUsage(cl Client) (derives bool, err error) {
+	for key, g := range cl.Keys {
+		for _, op := range g.Ops {
+			if err := c.checkRight(cl.Name, key, op); err != nil {
+				return false, err
+			}
+			derives = derives || op == "derive"
 		}
-		if !any {
-			return fmt.Errorf("kmsjson.enabled but no key has kmsjson: true")
+	}
+	return derives, nil
+}
+
+func (c *Config) checkRight(client, key, op string) error {
+	k := c.Keys[key]
+	if err := checkSignRights(client, key, op, k); err != nil {
+		return err
+	}
+	if err := checkMACRights(client, key, op, k); err != nil {
+		return err
+	}
+	if op == "derive" && (!k.KMSJSON || k.Usage() != UsageKeyAgreement) {
+		return fmt.Errorf("client %s key %s: the right derive needs kmsjson: true and the usage key_agreement on the key", client, key)
+	}
+	return nil
+}
+
+// checkSignRights: sign and verify go with the usage sign_verify, and that usage has no other right.
+func checkSignRights(client, key, op string, k Key) error {
+	if (op == "sign" || op == "verify") && (!k.OnAnyFace() || k.Usage() != UsageSignVerify) {
+		return fmt.Errorf("client %s key %s: the right %s needs kmsjson: true and the usage sign_verify on the key", client, key, op)
+	}
+	if k.OnAnyFace() && k.Usage() == UsageSignVerify && op != "sign" && op != "verify" {
+		return fmt.Errorf("client %s key %s: a key with the usage sign_verify has the rights sign and verify only, not %s", client, key, op)
+	}
+	return nil
+}
+
+// checkMACRights: generate_mac and verify_mac go with the usage generate_verify_mac, and that usage has no other right.
+func checkMACRights(client, key, op string, k Key) error {
+	if (op == "generate_mac" || op == "verify_mac") && (!k.OnAnyFace() || k.Usage() != UsageMAC) {
+		return fmt.Errorf("client %s key %s: the right %s needs kmsjson: true and the usage generate_verify_mac on the key", client, key, op)
+	}
+	if k.OnAnyFace() && k.Usage() == UsageMAC && op != "generate_mac" && op != "verify_mac" {
+		return fmt.Errorf("client %s key %s: a key with the usage generate_verify_mac has the rights generate_mac and verify_mac only, not %s", client, key, op)
+	}
+	return nil
+}
+
+// checkSigV4Reach: the allowed addresses of a sigv4 client, and what a client without a certificate may use.
+func (c *Config) checkSigV4Reach(cl Client) error {
+	if _, err := cl.SigV4.Prefixes(); err != nil {
+		return fmt.Errorf("client %s: sigv4.%w", cl.Name, err)
+	}
+	if !cl.SigV4.NoCert {
+		return nil
+	}
+	if len(cl.SigV4.AllowFrom) == 0 {
+		return fmt.Errorf("client %s: sigv4.no_cert needs sigv4.allow_from (a client without a certificate is held to listed addresses)", cl.Name)
+	}
+	for key, g := range cl.Keys {
+		// the usage key_agreement (DeriveSharedSecret) needs a certificate: it opens whatever is sealed to the key and has no context to check
+		if k := c.Keys[key]; !k.KMSJSON || k.Usage() == UsageKeyAgreement {
+			return fmt.Errorf("client %s key %s: a client without a certificate may use keys with kmsjson_usage encrypt_decrypt, sign_verify or generate_verify_mac, not key_agreement", cl.Name, key)
+		}
+		if err := checkNoCertOps(cl.Name, key, g); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -901,26 +1112,32 @@ func (c *Config) distinctKeys() error {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	claim := func(id, name string) error {
+	for _, name := range names {
+		for _, v := range c.Keys[name].Versions {
+			if err := c.claimVersion(owner, name, v); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// claimVersion records the private keys of one version (its holders, and its pinned fingerprint) as belonging to the key name; a private key that another name holds is an error.
+func (c *Config) claimVersion(owner map[string]string, name string, v Version) error {
+	claim := func(id string) error {
 		if other, taken := owner[id]; taken && other != name {
 			return fmt.Errorf("keys %s and %s rest on the same private key (%s): with the KMS-JSON face in use every key needs a private key of its own, or a derive on one name computes what is sealed, signed or authenticated under the other", other, name, strings.TrimPrefix(id, "fp:"))
 		}
 		owner[id] = name
 		return nil
 	}
-	for _, name := range names {
-		for _, v := range c.Keys[name].Versions {
-			for _, h := range v.Holders() {
-				if err := claim(c.physicalKey(h.Token, h.Label), name); err != nil {
-					return err
-				}
-			}
-			if v.Fingerprint != "" {
-				if err := claim("fp:"+strings.ToLower(v.Fingerprint), name); err != nil {
-					return err
-				}
-			}
+	for _, h := range v.Holders() {
+		if err := claim(c.physicalKey(h.Token, h.Label)); err != nil {
+			return err
 		}
+	}
+	if v.Fingerprint != "" {
+		return claim("fp:" + strings.ToLower(v.Fingerprint))
 	}
 	return nil
 }
