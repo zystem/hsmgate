@@ -157,7 +157,8 @@ func (f *Face) serve(w http.ResponseWriter, r *http.Request) {
 	if !knownOp(op) { // the name is the peer's, and the line is written before anyone is known: a long or odd name must not reach the log
 		ev.Op = "unknown"
 	}
-	refuse := func(status int, typ, msg, result string, retry bool) {
+	c := &call{f: f, w: w, r: r, ev: &ev}
+	c.refuse = func(status int, typ, msg, result string, retry bool) {
 		ev.Result = result
 		_ = f.Audit.Write(ev) // the call is refused either way; the log counts a failed line itself
 		fail(w, status, typ, msg, retry)
@@ -168,26 +169,80 @@ func (f *Face) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 	if err != nil {
-		refuse(400, "ValidationException", "the request body is too large or cannot be read", "bad_request", false)
+		c.refuse(400, "ValidationException", "the request body is too large or cannot be read", "bad_request", false)
 		return
 	}
-
-	// who: the certificate, then the signature, and they must agree. A request with no certificate at all is judged after the signature: only a credential marked no_cert may be used so.
-	src := peer.Addr(r)
-	client, ok := f.Identify(r)
-	certless := false
+	client, ok := f.authenticate(c, body)
 	if !ok {
-		if !f.noCertificate(r) {
-			refuse(403, "AccessDeniedException", "the client is not known to the service", "unauthenticated", false)
+		return
+	}
+	c.client = client
+	ev.Client = client
+	if !f.Audit.Healthy() && f.Audit.Write(audit.Event{RequestID: rid, Face: face, Op: "audit-probe", Result: "probe"}) != nil {
+		w.Header().Set("Retry-After", "5")
+		fail(w, 500, "KMSInternalException", "audit log unavailable", true)
+		return
+	}
+	c.succeed = func(payload any) {
+		ev.Result = "ok"
+		if err := f.Audit.Write(ev); err != nil {
+			w.Header().Set("Retry-After", "5")
+			fail(w, 500, "KMSInternalException", "audit log unavailable", true)
 			return
+		}
+		reply(w, 200, payload)
+	}
+
+	switch op {
+	case "GetPublicKey", "DescribeKey", "DeriveSharedSecret":
+		f.keyCall(c, op, body)
+	case "ListKeys", "ListAliases":
+		if f.Policy.CheckList(client) != policy.Allow {
+			c.refuse(400, "ThrottlingException", "rate limit exceeded", "throttled", true)
+			return
+		}
+		f.list(op, client, c.succeed)
+	default:
+		if isCryptoOp(op) {
+			c.crypto(op, body)
+			return
+		}
+		c.refuse(400, "UnsupportedOperationException", "the operation is not supported by this service", "unsupported", false)
+	}
+}
+
+// signatureFault names the answer for a signature that was refused.
+func signatureFault(err error) (typ, result string) {
+	switch {
+	case errors.Is(err, sigv4.ErrMissing):
+		return "MissingAuthenticationTokenException", "unsigned"
+	case errors.Is(err, sigv4.ErrUnknown):
+		return "UnrecognizedClientException", "unknown_access_key"
+	case errors.Is(err, sigv4.ErrMalformed):
+		return "IncompleteSignatureException", "malformed_signature"
+	}
+	return "InvalidSignatureException", "bad_signature"
+}
+
+// authenticate finds who calls: the certificate, then the signature, and they must agree. A request with no certificate at all is judged after the signature: only a credential marked no_cert may be used so.
+// ok is false when the call was refused.
+func (f *Face) authenticate(c *call, body []byte) (client string, ok bool) {
+	r := c.r
+	src := peer.Addr(r)
+	client, known := f.Identify(r)
+	certless := false
+	if !known {
+		if !f.noCertificate(r) {
+			c.refuse(403, "AccessDeniedException", "the client is not known to the service", "unauthenticated", false)
+			return "", false
 		}
 		certless, client = true, ""
 		// only a request with no certificate is counted and blocked by address: a client that showed a certificate is already known, and a peer must not be able to lock out
 		// the clients behind the same address (a node, a NAT) by sending bad signatures
 		if f.Fails.Blocked(src, f.now()) {
-			w.Header().Set("Retry-After", "60")
-			refuse(400, "ThrottlingException", "too many refused signatures from this address", "throttled_auth", true)
-			return
+			c.w.Header().Set("Retry-After", "60")
+			c.refuse(400, "ThrottlingException", "too many refused signatures from this address", "throttled_auth", true)
+			return "", false
 		}
 	}
 	count := func() {
@@ -201,188 +256,159 @@ func (f *Face) serve(w http.ResponseWriter, r *http.Request) {
 	}}
 	akid, err := v.Verify(r, body)
 	if err != nil {
-		typ, result := "InvalidSignatureException", "bad_signature"
-		switch {
-		case errors.Is(err, sigv4.ErrMissing):
-			typ, result = "MissingAuthenticationTokenException", "unsigned"
-		case errors.Is(err, sigv4.ErrUnknown):
-			typ, result = "UnrecognizedClientException", "unknown_access_key"
-		case errors.Is(err, sigv4.ErrMalformed):
-			typ, result = "IncompleteSignatureException", "malformed_signature"
-		}
+		typ, result := signatureFault(err)
 		count()
-		refuse(400, typ, err.Error(), result, false)
-		return
+		c.refuse(400, typ, err.Error(), result, false)
+		return "", false
 	}
 	cred := f.Creds[akid]
-	if certless && !cred.NoCert {
-		count()
-		refuse(403, "AccessDeniedException", "the client is not known to the service", "unauthenticated", false)
-		return
-	}
-	if len(cred.From) > 0 && !peer.Allowed(cred.From, src) {
-		count()
-		refuse(403, "AccessDeniedException", "the credential may not be used from this address", "address_refused", false)
-		return
-	}
-	if client != "" && client != cred.Client {
-		refuse(403, "AccessDeniedException", "the credential does not belong to the client certificate", "credential_mismatch", false)
-		return
-	}
-	client = cred.Client
-	ev.Client = client
-	if !f.Audit.Healthy() && f.Audit.Write(audit.Event{RequestID: rid, Face: face, Op: "audit-probe", Result: "probe"}) != nil {
-		w.Header().Set("Retry-After", "5")
-		fail(w, 500, "KMSInternalException", "audit log unavailable", true)
-		return
-	}
-	succeed := func(payload any) {
-		ev.Result = "ok"
-		if err := f.Audit.Write(ev); err != nil {
-			w.Header().Set("Retry-After", "5")
-			fail(w, 500, "KMSInternalException", "audit log unavailable", true)
-			return
-		}
-		reply(w, 200, payload)
-	}
-
 	switch {
-	case isCryptoOp(op):
-		(&call{f: f, w: w, r: r, client: client, ev: &ev, refuse: refuse, succeed: succeed}).crypto(op, body)
-		return
+	case certless && !cred.NoCert:
+		count()
+		c.refuse(403, "AccessDeniedException", "the client is not known to the service", "unauthenticated", false)
+		return "", false
+	case len(cred.From) > 0 && !peer.Allowed(cred.From, src):
+		count()
+		c.refuse(403, "AccessDeniedException", "the credential may not be used from this address", "address_refused", false)
+		return "", false
+	case client != "" && client != cred.Client:
+		c.refuse(403, "AccessDeniedException", "the credential does not belong to the client certificate", "credential_mismatch", false)
+		return "", false
 	}
-	switch op {
-	case "GetPublicKey", "DescribeKey", "DeriveSharedSecret":
-	case "ListKeys", "ListAliases":
-		if f.Policy.CheckList(client) != policy.Allow {
-			refuse(400, "ThrottlingException", "rate limit exceeded", "throttled", true)
-			return
-		}
-		f.list(op, client, succeed)
-		return
-	default:
-		refuse(400, "UnsupportedOperationException", "the operation is not supported by this service", "unsupported", false)
-		return
-	}
+	return cred.Client, true
+}
 
-	var req struct {
-		KeyID                 string          `json:"KeyId"`
-		KeyAgreementAlgorithm string          `json:"KeyAgreementAlgorithm"`
-		PublicKey             string          `json:"PublicKey"`
-		DryRun                bool            `json:"DryRun"`
-		Recipient             json.RawMessage `json:"Recipient"`
-	}
+// keyReq is the body of GetPublicKey, DescribeKey and DeriveSharedSecret.
+type keyReq struct {
+	KeyID                 string          `json:"KeyId"`
+	KeyAgreementAlgorithm string          `json:"KeyAgreementAlgorithm"`
+	PublicKey             string          `json:"PublicKey"`
+	DryRun                bool            `json:"DryRun"`
+	Recipient             json.RawMessage `json:"Recipient"`
+}
+
+// keyCall runs the three calls that name one key and read its public side or derive from it.
+func (f *Face) keyCall(c *call, op string, body []byte) {
+	client := c.client
+	var req keyReq
 	if err := json.Unmarshal(body, &req); err != nil {
-		refuse(400, "SerializationException", "the request is not valid JSON", "bad_request", false)
+		c.refuse(400, "SerializationException", "the request is not valid JSON", "bad_request", false)
 		return
 	}
 	name, ver, found := f.resolve(req.KeyID)
 	if !found || !f.Policy.Allowed(client, name) {
-		ev.Key = ""
+		c.ev.Key = ""
 		// a key that does not exist and a key the client may not see get the same answer
-		refuse(400, "AccessDeniedException", "the key does not exist or the client has no right to it", "forbidden", false)
+		c.refuse(400, "AccessDeniedException", "the key does not exist or the client has no right to it", "forbidden", false)
 		return
 	}
-	ev.Key = name
+	c.ev.Key = name
 	key := f.Cfg.Keys[name]
 	if ver == 0 {
 		ver = len(key.Versions)
 	}
-	version := key.Versions[ver-1]
+	switch {
+	case key.Usage() == config.UsageEncryptDecrypt || key.Usage() == config.UsageMAC:
+		f.symmetricKey(c, op, name, ver, key)
+	case key.Usage() == config.UsageSignVerify && op == "DeriveSharedSecret":
+		c.refuse(400, "InvalidKeyUsageException", usageErrText, "bad_usage", false)
+	case op != "DeriveSharedSecret":
+		f.publicInfo(c, op, req, name, ver, key)
+	default:
+		f.derive(c, req, name, key.Versions[ver-1])
+	}
+}
 
-	if key.Usage() == config.UsageEncryptDecrypt || key.Usage() == config.UsageMAC {
-		switch op {
-		case "DescribeKey":
-			if f.Policy.CheckMeta(client, name) != policy.Allow {
-				refuse(400, "ThrottlingException", "rate limit exceeded", "throttled", true)
-				return
-			}
-			succeed(map[string]any{"KeyMetadata": f.metadata(name, ver, key)})
-		case "GetPublicKey":
-			refuse(400, "UnsupportedOperationException", "the key is a symmetric key: it has no public key", "unsupported", false)
-		default:
-			refuse(400, "InvalidKeyUsageException", usageErrText, "bad_usage", false)
+// symmetricKey answers for a key that has no public side.
+func (f *Face) symmetricKey(c *call, op, name string, ver int, key config.Key) {
+	switch op {
+	case "DescribeKey":
+		if f.Policy.CheckMeta(c.client, name) != policy.Allow {
+			c.refuse(400, "ThrottlingException", "rate limit exceeded", "throttled", true)
+			return
 		}
-		return
+		c.succeed(map[string]any{"KeyMetadata": f.metadata(name, ver, key)})
+	case "GetPublicKey":
+		c.refuse(400, "UnsupportedOperationException", "the key is a symmetric key: it has no public key", "unsupported", false)
+	default:
+		c.refuse(400, "InvalidKeyUsageException", usageErrText, "bad_usage", false)
 	}
-	if key.Usage() == config.UsageSignVerify && op == "DeriveSharedSecret" {
-		refuse(400, "InvalidKeyUsageException", usageErrText, "bad_usage", false)
-		return
-	}
-	if op != "DeriveSharedSecret" { // public information: no token operation of its own, a small budget
-		if f.Policy.CheckMeta(client, name) != policy.Allow {
-			refuse(400, "ThrottlingException", "rate limit exceeded", "throttled", true)
-			return
-		}
-		release, ok := f.Gate.Take(r.Context())
-		if !ok {
-			refuse(400, "ThrottlingException", "the service is busy", "busy", true)
-			return
-		}
-		defer release()
-		point, err := keyops.PointOf(f.Tokens, version)
-		if err != nil {
-			f.tokenFailure(refuse, err)
-			return
-		}
-		der := spki(point)
-		if op == "GetPublicKey" {
-			out := map[string]any{"KeyId": f.arnFor(req.KeyID, name), "PublicKey": base64.StdEncoding.EncodeToString(der), "KeySpec": keySpec, "CustomerMasterKeySpec": keySpec,
-				"KeyUsage": "KEY_AGREEMENT", "KeyAgreementAlgorithms": []string{"ECDH"}}
-			if key.Usage() == config.UsageSignVerify {
-				delete(out, "KeyAgreementAlgorithms")
-				out["KeyUsage"], out["SigningAlgorithms"] = "SIGN_VERIFY", []string{"ECDSA_SHA_256"}
-			}
-			succeed(out)
-			return
-		}
-		succeed(map[string]any{"KeyMetadata": f.metadata(name, ver, key)})
-		return
-	}
+}
 
-	// DeriveSharedSecret
-	switch f.Policy.Check(client, name, "derive") {
+// publicInfo answers GetPublicKey and DescribeKey: public information, no token operation of its own, a small budget.
+func (f *Face) publicInfo(c *call, op string, req keyReq, name string, ver int, key config.Key) {
+	if f.Policy.CheckMeta(c.client, name) != policy.Allow {
+		c.refuse(400, "ThrottlingException", "rate limit exceeded", "throttled", true)
+		return
+	}
+	release, ok := f.Gate.Take(c.r.Context())
+	if !ok {
+		c.refuse(400, "ThrottlingException", "the service is busy", "busy", true)
+		return
+	}
+	defer release()
+	point, err := keyops.PointOf(f.Tokens, key.Versions[ver-1])
+	if err != nil {
+		f.tokenFailure(c.refuse, err)
+		return
+	}
+	if op != "GetPublicKey" {
+		c.succeed(map[string]any{"KeyMetadata": f.metadata(name, ver, key)})
+		return
+	}
+	out := map[string]any{"KeyId": f.arnFor(req.KeyID, name), "PublicKey": base64.StdEncoding.EncodeToString(spki(point)), "KeySpec": keySpec, "CustomerMasterKeySpec": keySpec,
+		"KeyUsage": "KEY_AGREEMENT", "KeyAgreementAlgorithms": []string{"ECDH"}}
+	if key.Usage() == config.UsageSignVerify {
+		delete(out, "KeyAgreementAlgorithms")
+		out["KeyUsage"], out["SigningAlgorithms"] = "SIGN_VERIFY", []string{"ECDSA_SHA_256"}
+	}
+	c.succeed(out)
+}
+
+// derive answers DeriveSharedSecret.
+func (f *Face) derive(c *call, req keyReq, name string, version config.Version) {
+	switch f.Policy.Check(c.client, name, "derive") {
 	case policy.Forbidden:
-		refuse(400, "AccessDeniedException", "the client has no right to derive with this key", "forbidden", false)
+		c.refuse(400, "AccessDeniedException", "the client has no right to derive with this key", "forbidden", false)
 		return
 	case policy.Throttled:
-		w.Header().Set("Retry-After", "5")
-		refuse(400, "ThrottlingException", "rate limit exceeded", "throttled", true)
+		c.w.Header().Set("Retry-After", "5")
+		c.refuse(400, "ThrottlingException", "rate limit exceeded", "throttled", true)
 		return
 	}
 	if req.KeyAgreementAlgorithm != "ECDH" {
-		refuse(400, "ValidationException", "KeyAgreementAlgorithm must be ECDH", "bad_request", false)
+		c.refuse(400, "ValidationException", "KeyAgreementAlgorithm must be ECDH", "bad_request", false)
 		return
 	}
 	if len(req.Recipient) > 0 && string(req.Recipient) != "null" {
-		refuse(400, "ValidationException", "Recipient (an attestation document) is not supported", "bad_request", false)
+		c.refuse(400, "ValidationException", "Recipient (an attestation document) is not supported", "bad_request", false)
 		return
 	}
 	der, err := base64.StdEncoding.DecodeString(req.PublicKey)
 	if err != nil || len(der) == 0 || len(der) > 8192 {
-		refuse(400, "ValidationException", "PublicKey must be a base64 DER SubjectPublicKeyInfo of at most 8192 bytes", "bad_request", false)
+		c.refuse(400, "ValidationException", "PublicKey must be a base64 DER SubjectPublicKeyInfo of at most 8192 bytes", "bad_request", false)
 		return
 	}
-	peer, err := peerPoint(der)
+	pub, err := peerPoint(der)
 	if err != nil {
-		refuse(400, "ValidationException", err.Error(), "bad_request", false)
+		c.refuse(400, "ValidationException", err.Error(), "bad_request", false)
 		return
 	}
-	sum := sha256.Sum256(peer)
-	ev.Context = "peer=" + hex.EncodeToString(sum[:6]) // public by nature; ties a line of the log to the key of the caller without keeping it
+	sum := sha256.Sum256(pub)
+	c.ev.Context = "peer=" + hex.EncodeToString(sum[:6]) // public by nature; ties a line of the log to the key of the caller without keeping it
 	if req.DryRun {
-		refuse(400, "DryRunOperationException", "the request would have succeeded, but the DryRun option is set", "dry_run", false)
+		c.refuse(400, "DryRunOperationException", "the request would have succeeded, but the DryRun option is set", "dry_run", false)
 		return
 	}
-	release, ok := f.Gate.Take(r.Context())
+	release, ok := f.Gate.Take(c.r.Context())
 	if !ok {
-		refuse(400, "ThrottlingException", "the service is busy", "busy", true)
+		c.refuse(400, "ThrottlingException", "the service is busy", "busy", true)
 		return
 	}
 	defer release()
-	z, err := keyops.Derive(f.Tokens, version, peer)
+	z, err := keyops.Derive(f.Tokens, version, pub)
 	if err != nil {
-		f.tokenFailure(refuse, err)
+		f.tokenFailure(c.refuse, err)
 		return
 	}
 	defer func() {
@@ -390,7 +416,7 @@ func (f *Face) serve(w http.ResponseWriter, r *http.Request) {
 			z[i] = 0
 		}
 	}()
-	succeed(map[string]any{"KeyId": f.arnFor(req.KeyID, name), "KeyAgreementAlgorithm": "ECDH", "SharedSecret": base64.StdEncoding.EncodeToString(z)})
+	c.succeed(map[string]any{"KeyId": f.arnFor(req.KeyID, name), "KeyAgreementAlgorithm": "ECDH", "SharedSecret": base64.StdEncoding.EncodeToString(z)})
 }
 
 func (f *Face) tokenFailure(refuse func(int, string, string, string, bool), err error) {
