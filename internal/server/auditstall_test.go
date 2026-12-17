@@ -67,8 +67,8 @@ func TestAStalledAuditReaderRefusesTheCallsInsteadOfHangingThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
-	go s.Serve(l)
-	defer s.HTTP.Close()
+	go func() { _ = s.Serve(l) }()        // ends with the server
+	defer func() { _ = s.HTTP.Close() }() // clean-up at the end of the test
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.x)
 	cl := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{NextProtos: []string{"http/1.1"}, RootCAs: pool, Certificates: []tls.Certificate{good.cert}}}}
@@ -79,7 +79,7 @@ func TestAStalledAuditReaderRefusesTheCallsInsteadOfHangingThem(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the call did not get an answer: %v", err)
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close() // clean-up; the test is over with it
 		return resp.StatusCode, time.Since(start)
 	}
 

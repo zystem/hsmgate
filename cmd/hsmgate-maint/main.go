@@ -19,7 +19,6 @@
 package main
 
 import (
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -27,6 +26,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/zystem/hsmgate/internal/say"
 )
 
 const (
@@ -53,8 +54,8 @@ type system struct {
 	openTTY func() (*os.File, error)
 }
 
-func (s system) out(format string, a ...any) { fmt.Fprintf(s.stdout, format+"\n", a...) }
-func (s system) err(format string, a ...any) { fmt.Fprintf(s.stderr, format+"\n", a...) }
+func (s system) out(format string, a ...any) { say.F(s.stdout, format+"\n", a...) }
+func (s system) err(format string, a ...any) { say.F(s.stderr, format+"\n", a...) }
 func (s system) systemd() bool               { return s.isDir("/run/systemd/system") }
 
 // preinst makes the group and the account when they are not there. It is the one phase whose failure stops the installation.
@@ -116,7 +117,7 @@ func (s system) firstRun() {
 	}
 	if s.getenv("DEBIAN_FRONTEND") != "noninteractive" && s.getenv("HSMGATE_NO_WIZARD") == "" && term != "" && term != "dumb" {
 		if tty, err := s.openTTY(); err == nil {
-			defer tty.Close()
+			defer func() { _ = tty.Close() }() // opened to read only: nothing to flush
 			s.out("hsmgate: starting the quick setup (Esc cancels; run 'sudo hsmgate-setup' later).")
 			_ = s.runSetup(tty, "-first-run") // a cancelled wizard is no failure
 			return

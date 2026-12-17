@@ -25,7 +25,7 @@ func rig(t testing.TB) *Service {
 	files := map[string]string{}
 	for i, n := range []string{"m1", "m2", "m3", "m4", "m5", "m6", "m7"} {
 		p := filepath.Join(dir, n)
-		os.WriteFile(p, []byte(strings.Repeat(string(rune('1'+i)), 64)), 0o600)
+		_ = os.WriteFile(p, []byte(strings.Repeat(string(rune('1'+i)), 64)), 0o600) // the check that follows would show it
 		files[n] = p
 	}
 	cfg, err := config.Parse([]byte(`
@@ -300,7 +300,7 @@ func TestBlobParsingIsStrict(t *testing.T) {
 		t.Fatal(n, v, txt, err)
 	}
 	for i := 0; i < len(good); i++ {
-		ParseBlob(good[:i]) // no panic on any prefix
+		_, _, _, _ = ParseBlob(good[:i]) // no panic on any prefix; the answer is an error for each, and is not the point
 	}
 	for _, b := range [][]byte{nil, []byte("HGK2"), []byte("HGK1\x01a\x00\x01ecies2.x"), []byte("HGK2\x00a\x00\x01ecies2.x"), []byte("HGK2\x01a\x00\x00ecies2.x"), []byte("HGK2\x01a\x00\x01nope")} {
 		if _, _, _, err := ParseBlob(b); err == nil {

@@ -35,6 +35,8 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
+
+	"github.com/zystem/hsmgate/internal/say"
 )
 
 // call is one program to run.
@@ -150,7 +152,7 @@ func usage(t *tool) {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	fmt.Fprintf(t.stderr, "usage: ci <command> [flags]\ncommands: %s\nSee the top of tools/ci/main.go.\n", strings.Join(names, ", "))
+	say.F(t.stderr, "usage: ci <command> [flags]\ncommands: %s\nSee the top of tools/ci/main.go.\n", strings.Join(names, ", "))
 }
 
 func realMain(args []string, t *tool) int {
@@ -169,7 +171,7 @@ func realMain(args []string, t *tool) int {
 	case errors.As(err, &ue):
 		return 2
 	}
-	fmt.Fprintln(t.stderr, "ci:", err)
+	say.Ln(t.stderr, "ci:", err)
 	return 1
 }
 

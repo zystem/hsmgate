@@ -19,6 +19,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/zystem/hsmgate/internal/config"
+	"github.com/zystem/hsmgate/internal/say"
 	"github.com/zystem/hsmgate/internal/server"
 )
 
@@ -106,7 +107,7 @@ func main() {
 		fs.StringVar(&tokenName, "token", "", "the token to unlock (a name in tokens: of the configuration)")
 		fs.BoolVar(&pinStdin, "pin-stdin", false, "read the PIN from standard input instead of the terminal")
 	}
-	fs.Parse(os.Args[2:])
+	_ = fs.Parse(os.Args[2:]) // the flag set exits on a mistake (ExitOnError)
 	cfg, err := config.Load(*path)
 	if err != nil {
 		die(err)
@@ -141,7 +142,7 @@ func main() {
 // warnAudiences says which "aud" checks are off (allow_any_audience): at start, at `check` and after a reload.
 func warnAudiences(w io.Writer, cfg *config.Config) {
 	for _, name := range cfg.UncheckedAudiences() {
-		fmt.Fprintf(w, "hsmgate: warning: %s is empty: the \"aud\" of a JWT is not checked there, a JWT signed for another service with the same key is taken\n", name)
+		say.F(w, "hsmgate: warning: %s is empty: the \"aud\" of a JWT is not checked there, a JWT signed for another service with the same key is taken\n", name)
 	}
 }
 
@@ -212,7 +213,7 @@ func unlock(cfg *config.Config, token string, fromStdin bool) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }() // the body was read; a failed close changes nothing
 	out, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("%s", strings.TrimSpace(string(out)))

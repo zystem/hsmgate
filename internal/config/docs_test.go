@@ -17,7 +17,7 @@ func TestEveryYAMLSettingIsDocumented(t *testing.T) {
 	seen := map[string]bool{}
 	var walk func(reflect.Type)
 	walk = func(ty reflect.Type) {
-		for ty.Kind() == reflect.Ptr || ty.Kind() == reflect.Slice || ty.Kind() == reflect.Map {
+		for ty.Kind() == reflect.Pointer || ty.Kind() == reflect.Slice || ty.Kind() == reflect.Map {
 			ty = ty.Elem()
 		}
 		if ty.Kind() != reflect.Struct {

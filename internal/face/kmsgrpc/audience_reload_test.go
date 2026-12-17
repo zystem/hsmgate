@@ -22,11 +22,13 @@ func TestTokenDiesWithTheAudienceList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }() // clean-up at the end of the test
 	var tk struct {
 		AccessToken string `json:"access_token"`
 	}
-	json.NewDecoder(resp.Body).Decode(&tk)
+	if err := json.NewDecoder(resp.Body).Decode(&tk); err != nil {
+		t.Fatal(err)
+	}
 	call := func() int {
 		code, _, _ := r.rpc("GenerateRandomBytes", tk.AccessToken, (&writer{}).str(1, "projects/hsmgate/locations/global").u64(2, 8))
 		return code

@@ -63,7 +63,9 @@ func TestAdminUnlockAndAudit(t *testing.T) {
 
 func TestAdminSocketNeverRemovesAFile(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "s")
-	os.WriteFile(f, []byte("precious"), 0o600)
+	if err := os.WriteFile(f, []byte("precious"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := (&Server{}).ServeAdmin(f); err == nil {
 		t.Error("a regular file at admin_socket was accepted")
 	}
@@ -94,7 +96,9 @@ func TestMetricsOnTheAdminSocket(t *testing.T) {
 	log := audit.New(buf)
 	reg := metrics.New(true)
 	log.Observer = reg.Observe
-	log.Write(audit.Event{Face: "transit", Op: "encrypt", Result: "ok", Client: "someone"})
+	if err := log.Write(audit.Event{Face: "transit", Op: "encrypt", Result: "ok", Client: "someone"}); err != nil {
+		t.Fatal(err)
+	}
 	h := adminHandler(func() map[string]backend.Token { return map[string]backend.Token{"card": tk} }, log, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reg.Write(w, []metrics.Gauge{{Name: "hsmgate_gate_running", Help: "x", Value: 0}})
 	}))

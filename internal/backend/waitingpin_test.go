@@ -81,7 +81,7 @@ func TestWaitingPINThatIsWrongIsTriedOnce(t *testing.T) {
 	defer p.Close()
 	src := &pinSource{pin: "000000"}
 	told := make(chan error, 8)
-	p.UnlockFrom(src.read, func(e error) { told <- e })
+	_, _ = p.UnlockFrom(src.read, func(e error) { told <- e }) // no token is there yet: the call answers that and waits; what happens to the PIN is checked next
 	plug(p, f)
 	if err := <-told; !errors.Is(err, ErrPINRefused) {
 		t.Fatal(err)
@@ -115,7 +115,7 @@ func TestUnlockByAnOperatorTakesThePlaceOfTheWaitingPIN(t *testing.T) {
 	p, f := absentFake(time.Hour)
 	defer p.Close()
 	src := &pinSource{pin: "000000"}
-	p.UnlockFrom(src.read, nil)
+	_, _ = p.UnlockFrom(src.read, nil) // no token is there yet: the call answers that and waits; what happens to the PIN is checked next
 	if err := p.Unlock([]byte("123456")); !errors.Is(err, ErrUnavailable) || p.source == nil {
 		t.Fatalf("without the token: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestUnlockByAnOperatorTakesThePlaceOfTheWaitingPIN(t *testing.T) {
 func TestARetiredTokenTriesNoWaitingPIN(t *testing.T) {
 	p, f := absentFake(time.Millisecond)
 	src := &pinSource{pin: "123456"}
-	p.UnlockFrom(src.read, nil)
+	_, _ = p.UnlockFrom(src.read, nil) // no token is there yet: the call answers that and waits; what happens to the PIN is checked next
 	p.Close()
 	plug(p, f)
 	time.Sleep(20 * time.Millisecond)
@@ -144,7 +144,7 @@ func TestStopWaitingForgetsThePIN(t *testing.T) {
 	p, f := absentFake(time.Millisecond)
 	defer p.Close()
 	src := &pinSource{pin: "123456"}
-	p.UnlockFrom(src.read, nil)
+	_, _ = p.UnlockFrom(src.read, nil) // no token is there yet: the call answers that and waits; what happens to the PIN is checked next
 	p.StopWaiting()
 	plug(p, f)
 	time.Sleep(20 * time.Millisecond)

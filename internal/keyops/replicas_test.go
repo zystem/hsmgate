@@ -25,7 +25,9 @@ func (locked) Sign(string, []byte) ([]byte, error)   { return nil, backend.ErrLo
 func tokens(t *testing.T) (map[string]backend.Token, config.Version) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "k")
-	os.WriteFile(p, []byte(strings.Repeat("07", 32)), 0o600)
+	if err := os.WriteFile(p, []byte(strings.Repeat("07", 32)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	a, err := backend.NewSoft(map[string]string{"m": p})
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +72,9 @@ func TestARefusalIsNotRetriedAndAWrongSpareIsNotUsed(t *testing.T) {
 	// a spare that holds another key: the version is pinned to the primary's fingerprint
 	dir := t.TempDir()
 	p := filepath.Join(dir, "k")
-	os.WriteFile(p, []byte(strings.Repeat("09", 32)), 0o600)
+	if err := os.WriteFile(p, []byte(strings.Repeat("09", 32)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	other, _ := backend.NewSoft(map[string]string{"m": p})
 	toks["spare"] = other
 	v.Fingerprint = ecies.Fingerprint(pt)

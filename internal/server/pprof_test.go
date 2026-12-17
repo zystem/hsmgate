@@ -16,7 +16,7 @@ func get(h http.Handler, path string) (int, []byte, http.Header) {
 }
 
 func TestPprofProfiles(t *testing.T) {
-	h := withPprof(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("admin")) }))
+	h := withPprof(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("admin")) }))
 	// the admin paths are untouched
 	if st, b, _ := get(h, "/status"); st != 200 || string(b) != "admin" {
 		t.Errorf("admin: %d %q", st, b)
@@ -54,7 +54,7 @@ func TestCPUProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close() // clean-up; the test is over with it
 	if resp.StatusCode != 200 || len(b) < 2 || b[0] != 0x1f || b[1] != 0x8b {
 		t.Errorf("cpu: %d %d bytes", resp.StatusCode, len(b))
 	}

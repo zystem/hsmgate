@@ -1,12 +1,13 @@
 package main
 
 import (
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
+
+	"github.com/zystem/hsmgate/internal/say"
 )
 
 const setupHelp = `usage: hsmgate setup [flags of hsmgate-setup]
@@ -24,12 +25,12 @@ that the service does not carry a terminal library.`
 // runSetup hands the terminal to hsmgate-setup. The process is replaced (exec), so that the terminal, the signals and the exit status are those of the tool.
 func runSetup(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help") {
-		fmt.Fprintln(stdout, setupHelp)
+		say.Ln(stdout, setupHelp)
 		return 0
 	}
 	path := findSetup()
 	if path == "" {
-		fmt.Fprintln(stderr, "hsmgate: hsmgate-setup is not installed (it is next to hsmgate in the packages and the release archive). Install it, or set HSMGATE_SETUP to its path.")
+		say.Ln(stderr, "hsmgate: hsmgate-setup is not installed (it is next to hsmgate in the packages and the release archive). Install it, or set HSMGATE_SETUP to its path.")
 		return 1
 	}
 	env := os.Environ()
@@ -37,7 +38,7 @@ func runSetup(args []string, stdout, stderr io.Writer) int {
 		env = append(env, "HSMGATE_BIN="+self) // the tool runs this very program for the certificates
 	}
 	if err := syscall.Exec(path, append([]string{path}, args...), env); err != nil { // #nosec G204 G702 -- the tool next to this program, or the path the operator set in HSMGATE_SETUP; the arguments are the operator's own
-		fmt.Fprintln(stderr, "hsmgate:", err)
+		say.Ln(stderr, "hsmgate:", err)
 		return 1
 	}
 	return 0

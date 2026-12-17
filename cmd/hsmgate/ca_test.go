@@ -81,7 +81,9 @@ func TestCertificatesOfTheBuiltInCAServeTheService(t *testing.T) {
 			t.Fatalf("%v: %s", args, o)
 		}
 	}
-	os.WriteFile(filepath.Join(d, "key.hex"), []byte(strings.Repeat("0b", 32)), 0o600)
+	if err := os.WriteFile(filepath.Join(d, "key.hex"), []byte(strings.Repeat("0b", 32)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg, err := config.Parse([]byte(`
 listen: 127.0.0.1:0
 tls: {cert: ` + out + `/server.pem, key: ` + out + `/server.key, client_ca: ` + out + `/ca.pem}
@@ -100,7 +102,7 @@ clients: [{name: demo, identity: {cn: demo}, keys: {demo: {ops: [encrypt, decryp
 	if err != nil {
 		t.Fatal(err)
 	}
-	go s.Serve(l)
+	go func() { _ = s.Serve(l) }() // ends with the server
 	defer s.Close()
 	pool := x509.NewCertPool()
 	caPEM, _ := os.ReadFile(filepath.Join(out, "ca.pem"))
@@ -119,9 +121,9 @@ clients: [{name: demo, identity: {cn: demo}, keys: {demo: {ops: [encrypt, decryp
 		if err != nil {
 			return 0, nil, err
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }() // clean-up at the end of the test
 		var m map[string]any
-		json.NewDecoder(resp.Body).Decode(&m)
+		_ = json.NewDecoder(resp.Body).Decode(&m) // the check that follows would show it
 		return resp.StatusCode, m, nil
 	}
 	st, m, err := call(with, "encrypt", `{"plaintext":"`+base64.StdEncoding.EncodeToString([]byte("secret"))+`"}`)
@@ -146,9 +148,13 @@ func TestCAKeyOnOrSealedToAToken(t *testing.T) {
 	for _, mode := range []string{"token", "sealed"} {
 		t.Run(mode, func(t *testing.T) {
 			d := t.TempDir()
-			os.WriteFile(filepath.Join(d, "k.hex"), []byte(strings.Repeat("0d", 32)), 0o600)
+			if err := os.WriteFile(filepath.Join(d, "k.hex"), []byte(strings.Repeat("0d", 32)), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			cfgPath := filepath.Join(d, "hsmgate.yaml")
-			os.WriteFile(cfgPath, []byte("tokens: [{name: soft, type: soft, keys: {ca: "+d+"/k.hex}}]\n"), 0o600)
+			if err := os.WriteFile(cfgPath, []byte("tokens: [{name: soft, type: soft, keys: {ca: "+d+"/k.hex}}]\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			cadir, out := filepath.Join(d, "ca"), filepath.Join(d, "out")
 			o, code := runca(t, "init", "-dir", cadir, "-mode", mode, "-config", cfgPath, "-token", "soft", "-label", "ca")
 			if code != 0 {
@@ -244,7 +250,9 @@ func TestSetupInOneCommand(t *testing.T) {
 	for _, mode := range []string{"file", "sealed", "token"} {
 		t.Run(mode, func(t *testing.T) {
 			d := t.TempDir()
-			os.WriteFile(filepath.Join(d, "k.hex"), []byte(strings.Repeat("0e", 32)), 0o600)
+			if err := os.WriteFile(filepath.Join(d, "k.hex"), []byte(strings.Repeat("0e", 32)), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			cfgPath := filepath.Join(d, "hsmgate.yaml")
 			cfgText := `
 listen: 127.0.0.1:0
@@ -253,7 +261,7 @@ tokens: [{name: soft, type: soft, keys: {m1: ` + d + `/k.hex}}]
 keys: {demo: {versions: [{token: soft, label: m1}], aad: {mode: fixed}}}
 clients: [{name: demo, identity: {cn: demo}, keys: {demo: {ops: [encrypt, decrypt]}}}]
 `
-			os.WriteFile(cfgPath, []byte(cfgText), 0o600)
+			_ = os.WriteFile(cfgPath, []byte(cfgText), 0o600) // the check that follows would show it
 			args := []string{"setup", "-config", cfgPath, "-client", "demo"}
 			if mode != "file" {
 				args = append(args, "-mode", mode, "-token", "soft", "-label", "m1")
@@ -293,7 +301,7 @@ clients: [{name: demo, identity: {cn: demo}, keys: {demo: {ops: [encrypt, decryp
 				t.Fatal(err)
 			}
 			l, _ := net.Listen("tcp", "127.0.0.1:0")
-			go s.Serve(l)
+			go func() { _ = s.Serve(l) }() // ends with the server
 			defer s.Close()
 			pool := x509.NewCertPool()
 			caPEM, _ := os.ReadFile(filepath.Join(d, "clients/ca.pem"))
@@ -309,7 +317,7 @@ clients: [{name: demo, identity: {cn: demo}, keys: {demo: {ops: [encrypt, decryp
 			if err != nil {
 				t.Fatal(err)
 			}
-			resp.Body.Close()
+			_ = resp.Body.Close() // clean-up; the test is over with it
 			if resp.StatusCode != 200 {
 				t.Errorf("encrypt: %d", resp.StatusCode)
 			}
@@ -320,14 +328,18 @@ clients: [{name: demo, identity: {cn: demo}, keys: {demo: {ops: [encrypt, decryp
 func TestSetupNeedsATLSBlockAndIssuesFromTheConfig(t *testing.T) {
 	d := t.TempDir()
 	cfgPath := filepath.Join(d, "hsmgate.yaml")
-	os.WriteFile(cfgPath, []byte("listen: 127.0.0.1:0\n"), 0o600)
+	if err := os.WriteFile(cfgPath, []byte("listen: 127.0.0.1:0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if o, code := runca(t, "setup", "-config", cfgPath); code == 0 || !strings.Contains(o, "tls:") {
 		t.Errorf("no tls block: %d %s", code, o)
 	}
 	if _, code := runca(t, "setup"); code != 2 {
 		t.Error("setup without -config")
 	}
-	os.WriteFile(cfgPath, []byte("listen: 127.0.0.1:0\ntls: {cert: "+d+"/s.pem, key: "+d+"/s.key, client_ca: "+d+"/ca.pem}\n"), 0o600)
+	if err := os.WriteFile(cfgPath, []byte("listen: 127.0.0.1:0\ntls: {cert: "+d+"/s.pem, key: "+d+"/s.key, client_ca: "+d+"/ca.pem}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if o, code := runca(t, "init", "-dir", filepath.Join(d, "ca")); code != 0 {
 		t.Fatal(o)
 	}

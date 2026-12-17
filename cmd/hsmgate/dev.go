@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/zystem/hsmgate/internal/config"
+	"github.com/zystem/hsmgate/internal/say"
 	"github.com/zystem/hsmgate/internal/server"
 )
 
@@ -94,7 +95,7 @@ func clientAddr(listen string) string {
 // devHelp is what the user is told to type.
 func devHelp(w io.Writer, addr net.Addr, dir string, keep bool) {
 	url := "https://" + clientAddr(addr.String())
-	fmt.Fprintf(w, `
+	say.F(w, `
 hsmgate dev: a throw-away service with a software token. NOT for real keys.
   address   %s
   files     %s %s
@@ -137,7 +138,7 @@ func runDev(args []string) error {
 			return err
 		}
 		*dir = d
-		defer os.RemoveAll(d)
+		defer func() { _ = os.RemoveAll(d) }() // clean-up of a temporary path; a leftover is harmless
 	} else if err := os.MkdirAll(*dir, 0o700); err != nil {
 		return err
 	}

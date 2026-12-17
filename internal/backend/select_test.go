@@ -116,7 +116,9 @@ func TestOneLibraryForEveryPathOfAModule(t *testing.T) {
 	}
 	// the file replaced (an upgrade): the name the process loaded it by is still the same library
 	next := filepath.Join(dir, "next")
-	os.WriteFile(next, nil, 0o600)
+	if err := os.WriteFile(next, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Rename(next, real); err != nil {
 		t.Fatal(err)
 	}

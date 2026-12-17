@@ -66,7 +66,7 @@ func (a *File) dirSync() error {
 	if err != nil {
 		return err
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }() // opened to read only: nothing to flush
 	return d.Sync()
 }
 
@@ -119,7 +119,7 @@ func endsMidLine(path string, st os.FileInfo) bool {
 	if err != nil {
 		return true
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }() // opened to read only: nothing to flush
 	if got, err := r.Stat(); err != nil || !os.SameFile(got, st) {
 		return true
 	}

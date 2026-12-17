@@ -6,6 +6,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
+
+	"github.com/zystem/hsmgate/internal/say"
 )
 
 var roundsLine = regexp.MustCompile(`^[0-9]* rounds,`)
@@ -66,7 +68,7 @@ func soakissue(t *tool, args []string) error {
 			return nil
 		}
 	}
-	fmt.Fprintln(t.stdout, "gh is not available in the image; see "+run)
+	say.Ln(t.stdout, "gh is not available in the image; see "+run)
 	return nil
 }
 
@@ -79,7 +81,7 @@ func tee(t *tool, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // opened to read only: nothing to flush
 	w := io.MultiWriter(t.stdout, f)
 	err = t.run(call{name: args[1], args: args[2:], stdout: w, stderr: w})
 	if err == nil {

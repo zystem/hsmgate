@@ -263,7 +263,7 @@ func fileContains(path string, needle []byte) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // opened to read only: nothing to flush
 	r := bufio.NewReaderSize(f, 1<<20)
 	buf := make([]byte, 0, 2<<20)
 	chunk := make([]byte, 1<<20)
@@ -466,7 +466,7 @@ func (n node) hg(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }() // the body was read; a failed close changes nothing
 	body, err := io.ReadAll(resp.Body)
 	return string(body), err
 }
@@ -600,7 +600,7 @@ func copyTree(src, dst string) error {
 		if err != nil {
 			return err
 		}
-		defer in.Close()
+		defer func() { _ = in.Close() }()                                                   // opened to read only: nothing to flush
 		out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm()) // #nosec G304 -- as above
 		if err != nil {
 			return err
@@ -687,7 +687,7 @@ func installBinary(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }() // opened to read only: nothing to flush
 	tmp := dst + ".new"
 	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755) // #nosec G304 -- the test's own path
 	if err != nil {

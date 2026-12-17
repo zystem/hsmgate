@@ -46,7 +46,13 @@ type rig struct {
 
 func newRig(t *testing.T, mutate func(*config.Config, map[string]backend.Token, *Face)) *rig {
 	dir := t.TempDir()
-	write := func(n, v string) string { p := filepath.Join(dir, n); os.WriteFile(p, []byte(v), 0o600); return p }
+	write := func(n, v string) string {
+		p := filepath.Join(dir, n)
+		if err := os.WriteFile(p, []byte(v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
 	k1 := write("k1", strings.Repeat("01", 32))
 	k2 := write("k2", strings.Repeat("02", 32))
 	k3 := write("k3", strings.Repeat("03", 32))
@@ -100,9 +106,9 @@ func (r *rig) call(client, key, op string, body any, sign func(*http.Request, []
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }() // clean-up at the end of the test
 	var out map[string]any
-	json.NewDecoder(resp.Body).Decode(&out)
+	_ = json.NewDecoder(resp.Body).Decode(&out) // the check that follows would show it
 	return resp.StatusCode, out, resp.Header
 }
 
@@ -352,7 +358,7 @@ func TestOnlyTheTargetOfThisFaceIsServed(t *testing.T) {
 	req, _ := http.NewRequest("POST", r.srv.URL+"/other", strings.NewReader("{}"))
 	req.Header.Set("X-Amz-Target", "TrentService.ListKeys")
 	resp, _ := http.DefaultClient.Do(req)
-	resp.Body.Close()
+	_ = resp.Body.Close() // clean-up; the test is over with it
 	if resp.StatusCode != 404 {
 		t.Errorf("%d", resp.StatusCode)
 	}
@@ -372,7 +378,7 @@ func TestUnknownOperationNameIsNotLogged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close() // clean-up; the test is over with it
 	if a := r.audit.String(); strings.Contains(a, long) || !strings.Contains(a, `"op":"unknown"`) {
 		t.Errorf("audit: %.200s", a)
 	}

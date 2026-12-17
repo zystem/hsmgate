@@ -735,7 +735,7 @@ func (c *Config) validateKMSJSON() error {
 		return fmt.Errorf("kmsjson.mac_cache_seconds must be 0 to 3600")
 	}
 	for _, r := range c.KMSJSON.Region {
-		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
 			return fmt.Errorf("kmsjson.region must be lowercase letters, digits and dashes")
 		}
 	}
@@ -784,13 +784,13 @@ func (c *Config) validateKMSJSON() error {
 		for key, g := range cl.Keys {
 			for _, op := range g.Ops {
 				k := c.Keys[key]
-				if (op == "sign" || op == "verify") && !(k.OnAnyFace() && k.Usage() == UsageSignVerify) {
+				if (op == "sign" || op == "verify") && (!k.OnAnyFace() || k.Usage() != UsageSignVerify) {
 					return fmt.Errorf("client %s key %s: the right %s needs kmsjson: true and the usage sign_verify on the key", cl.Name, key, op)
 				}
 				if k.OnAnyFace() && k.Usage() == UsageSignVerify && op != "sign" && op != "verify" {
 					return fmt.Errorf("client %s key %s: a key with the usage sign_verify has the rights sign and verify only, not %s", cl.Name, key, op)
 				}
-				if (op == "generate_mac" || op == "verify_mac") && !(k.OnAnyFace() && k.Usage() == UsageMAC) {
+				if (op == "generate_mac" || op == "verify_mac") && (!k.OnAnyFace() || k.Usage() != UsageMAC) {
 					return fmt.Errorf("client %s key %s: the right %s needs kmsjson: true and the usage generate_verify_mac on the key", cl.Name, key, op)
 				}
 				if k.OnAnyFace() && k.Usage() == UsageMAC && op != "generate_mac" && op != "verify_mac" {

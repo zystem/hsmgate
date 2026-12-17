@@ -65,7 +65,7 @@ func pprofHandler() http.Handler {
 		} else {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		}
-		p.WriteTo(w, debug)
+		_ = p.WriteTo(w, debug) // the client may have gone; nobody to tell
 	})
 }
 

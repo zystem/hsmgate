@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/zystem/hsmgate/internal/say"
 )
 
 // A fuzz target and the package it is in.
@@ -110,9 +112,9 @@ func fuzz(t *tool, args []string) error {
 		if err != nil {
 			c.Failure = &junitFailure{Message: "fuzz target failed: " + err.Error(), Text: lastLines(out, 40)}
 			suite.Failures++
-			fmt.Fprintf(t.stderr, "FAIL %s %s\n%s\n", tg.pkg, tg.name, lastLines(out, 40))
+			say.F(t.stderr, "FAIL %s %s\n%s\n", tg.pkg, tg.name, lastLines(out, 40))
 		} else {
-			fmt.Fprintf(t.stdout, "ok   %s %s %.0fs\n", tg.pkg, tg.name, el.Seconds())
+			say.F(t.stdout, "ok   %s %s %.0fs\n", tg.pkg, tg.name, el.Seconds())
 		}
 		suite.Cases = append(suite.Cases, c)
 	}
@@ -125,7 +127,7 @@ func fuzz(t *tool, args []string) error {
 	if err := os.WriteFile(*junit, append([]byte(xml.Header), b...), 0o644); err != nil { // #nosec G306 -- a report, not a secret
 		return err
 	}
-	fmt.Fprintf(t.stdout, "%d targets, %d failed, %.0f s really run\n", suite.Tests, suite.Failures, total.Seconds())
+	say.F(t.stdout, "%d targets, %d failed, %.0f s really run\n", suite.Tests, suite.Failures, total.Seconds())
 	if suite.Failures > 0 {
 		return fmt.Errorf("%d fuzz targets failed", suite.Failures)
 	}

@@ -32,7 +32,7 @@ func TestTryItOutputsAreWhatTheReadmeShows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go s.Serve(l)
+	go func() { _ = s.Serve(l) }() // ends with the server
 	defer s.Close()
 
 	files := filepath.Join(dir, "clients")

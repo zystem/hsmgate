@@ -22,7 +22,7 @@ func ReadSecretFile(path string, max int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // opened to read only: nothing to flush
 	st, err := f.Stat()
 	if err != nil {
 		return nil, err

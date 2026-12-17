@@ -35,8 +35,8 @@ func TestAStalledReaderFailsTheWriteInsteadOfHangingIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
-	defer w.Close()
+	defer func() { _ = r.Close() }() // clean-up at the end of the test
+	defer func() { _ = w.Close() }() // clean-up at the end of the test
 	full := fillPipe(t, w)
 
 	l := New(w)
@@ -98,8 +98,8 @@ func TestAWriteWithinTheLimitSucceeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
-	defer w.Close()
+	defer func() { _ = r.Close() }() // clean-up at the end of the test
+	defer func() { _ = w.Close() }() // clean-up at the end of the test
 	go func() { _, _ = io.Copy(io.Discard, r) }()
 	l := New(w)
 	l.SetWriteTimeout(time.Second)

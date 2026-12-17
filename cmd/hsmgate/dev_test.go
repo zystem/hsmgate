@@ -37,7 +37,7 @@ func TestDevServiceWorks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go s.Serve(l)
+	go func() { _ = s.Serve(l) }() // ends with the server
 	defer s.Close()
 
 	files := filepath.Join(dir, "clients")
@@ -79,7 +79,7 @@ func TestDevServiceWorks(t *testing.T) {
 	pool.AppendCertsFromPEM(pem)
 	hc := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{NextProtos: []string{"http/1.1"}, RootCAs: pool}}}
 	if resp, err := hc.Get("https://" + l.Addr().String() + "/v1/transit/keys/demo"); err == nil {
-		resp.Body.Close()
+		_ = resp.Body.Close() // clean-up; the test is over with it
 		t.Errorf("answered a client with no certificate: %d", resp.StatusCode)
 	}
 }
@@ -100,7 +100,9 @@ func TestDevSetupDirectory(t *testing.T) {
 	}
 
 	other := t.TempDir()
-	os.WriteFile(filepath.Join(other, "precious"), []byte("x"), 0o600)
+	if err := os.WriteFile(filepath.Join(other, "precious"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := devSetup(other, "127.0.0.1:8443"); err == nil || !strings.Contains(err.Error(), "not empty") {
 		t.Errorf("a directory with other files was used: %v", err)
 	}

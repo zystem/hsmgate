@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/zystem/hsmgate/internal/say"
 )
 
 var totalLine = regexp.MustCompile(`(?m)^total:\s.*?([0-9.]+)%\s*$`)
@@ -38,7 +40,7 @@ func coverage(t *tool, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(t.stdout, "statement coverage: %s%%\n", strings.TrimRight(strconv.FormatFloat(total, 'f', 1, 64), "0"))
+	say.F(t.stdout, "statement coverage: %s%%\n", strings.TrimRight(strconv.FormatFloat(total, 'f', 1, 64), "0"))
 	if total < *min {
 		return fmt.Errorf("statement coverage %.1f%% is below %.1f%%", total, *min)
 	}

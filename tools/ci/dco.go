@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/zystem/hsmgate/internal/say"
 )
 
 var (
@@ -48,7 +50,7 @@ func dco(t *tool, args []string) error {
 			return fmt.Errorf("git log: %w", err)
 		}
 		if !signedOff.MatchString(body) {
-			fmt.Fprintf(t.stdout, "::error::commit %s has no Signed-off-by line (use git commit -s)\n", c)
+			say.F(t.stdout, "::error::commit %s has no Signed-off-by line (use git commit -s)\n", c)
 			bad++
 		}
 	}

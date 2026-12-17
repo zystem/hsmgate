@@ -122,7 +122,7 @@ func (f *Face) discoveryPath() string {
 func (f *Face) discovery(w http.ResponseWriter, r *http.Request) {
 	base := "https://" + r.Host + "/" + f.Tenant
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"issuer": base + "/v2.0", "token_endpoint": base + tokenSuffix, "authorization_endpoint": base + "/oauth2/v2.0/authorize",
+	_ = json.NewEncoder(w).Encode(map[string]any{"issuer": base + "/v2.0", "token_endpoint": base + tokenSuffix, "authorization_endpoint": base + "/oauth2/v2.0/authorize", // the client may have gone; nobody to tell
 		"token_endpoint_auth_methods_supported": []string{"client_secret_post", "private_key_jwt"}, "tenant_region_scope": nil})
 }
 
@@ -226,7 +226,7 @@ func (f *Face) token(w http.ResponseWriter, r *http.Request, s *snap, rid string
 	ev := audit.Event{TLSGroup: peer.TLSGroup(r), RequestID: rid, Face: face, Op: "token"}
 	refuse := func(status int, code, desc, result string) {
 		ev.Result = result
-		f.Audit.Write(ev)
+		_ = f.Audit.Write(ev) // the call is refused either way; the log counts a failed line itself
 		oauthError(w, status, code, desc)
 	}
 	if r.Method != http.MethodPost || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
@@ -305,14 +305,14 @@ func (f *Face) token(w http.ResponseWriter, r *http.Request, s *snap, rid string
 	n := int(exp.Sub(f.now()).Seconds())
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	json.NewEncoder(w).Encode(map[string]any{"token_type": "Bearer", "expires_in": n, "ext_expires_in": n, "access_token": tok})
+	_ = json.NewEncoder(w).Encode(map[string]any{"token_type": "Bearer", "expires_in": n, "ext_expires_in": n, "access_token": tok}) // the client may have gone; nobody to tell
 }
 
 func oauthError(w http.ResponseWriter, status int, code, desc string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]string{"error": code, "error_description": desc})
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": code, "error_description": desc}) // the client may have gone; nobody to tell
 }
 
 // ---- the operations ----
@@ -347,7 +347,7 @@ func writeError(w http.ResponseWriter, status int, code, msg string) {
 		w.Header().Set("Retry-After", "5")
 	}
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code, "message": msg}})
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code, "message": msg}}) // the client may have gone; nobody to tell
 }
 
 func (f *Face) challenge(w http.ResponseWriter, r *http.Request) {
@@ -445,7 +445,7 @@ func (f *Face) call(w http.ResponseWriter, r *http.Request, s *snap, rid string)
 	}
 	refuse := func(status int, code, msg, result string) {
 		ev.Result = result
-		f.Audit.Write(ev)
+		_ = f.Audit.Write(ev) // the call is refused either way; the log counts a failed line itself
 		writeError(w, status, code, msg)
 	}
 	l, why := f.begin(r, s)
@@ -527,7 +527,7 @@ func (f *Face) call(w http.ResponseWriter, r *http.Request, s *snap, rid string)
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	json.NewEncoder(w).Encode(out)
+	_ = json.NewEncoder(w).Encode(out) // the client may have gone; nobody to tell
 }
 
 // ---- helpers ----

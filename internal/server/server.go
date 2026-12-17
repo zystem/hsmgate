@@ -32,6 +32,7 @@ import (
 	"github.com/zystem/hsmgate/internal/metrics"
 	"github.com/zystem/hsmgate/internal/peer"
 	"github.com/zystem/hsmgate/internal/policy"
+	"github.com/zystem/hsmgate/internal/say"
 	"github.com/zystem/hsmgate/internal/scheme/ecies"
 )
 
@@ -576,11 +577,11 @@ func unlockFromFile(u waitingUnlocker, name, path string) {
 func checkPINFile(w io.Writer, name, path string) {
 	pin, err := readPIN(path)
 	if err != nil {
-		fmt.Fprintf(w, "hsmgate: warning: token %s would stay locked: %v\n", name, err)
+		say.F(w, "hsmgate: warning: token %s would stay locked: %v\n", name, err)
 		return
 	}
 	clear(pin)
-	fmt.Fprintf(w, "hsmgate: token %s: its pin_file can be read; the PIN was not tried\n", name)
+	say.F(w, "hsmgate: token %s: its pin_file can be read; the PIN was not tried\n", name)
 }
 
 // readPIN reads a PIN file; the line end is not a part of the PIN. The caller clears what it gets.
@@ -635,10 +636,10 @@ func newAuditLog(cfg *config.Config, out, warn io.Writer) *audit.Log {
 	l.SetWriteTimeout(time.Duration(cfg.Audit.WriteTimeoutSeconds) * time.Second)
 	l.Late = func(e audit.Event, took time.Duration, err error) {
 		if err != nil {
-			fmt.Fprintf(warn, "hsmgate: the audit line of request %s, held up for %v, failed: %v\n", e.RequestID, took.Round(time.Millisecond), err)
+			say.F(warn, "hsmgate: the audit line of request %s, held up for %v, failed: %v\n", e.RequestID, took.Round(time.Millisecond), err)
 			return
 		}
-		fmt.Fprintf(warn, "hsmgate: the audit line of request %s was written late, after %v: its call was refused (503); the audit can be written again\n", e.RequestID, took.Round(time.Millisecond))
+		say.F(warn, "hsmgate: the audit line of request %s was written late, after %v: its call was refused (503); the audit can be written again\n", e.RequestID, took.Round(time.Millisecond))
 	}
 	return l
 }
@@ -653,7 +654,7 @@ func (s *Server) ReopenAudit() error {
 
 // Close stops the listener, logs the tokens out and makes them forget their PIN. The signal handler of `serve` calls it.
 func (s *Server) Close() {
-	s.HTTP.Close()
+	_ = s.HTTP.Close() // the error that made us stop is the one to report
 	closeTokens(s.Tokens())
 }
 

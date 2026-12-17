@@ -45,7 +45,7 @@ func httpDo(c *http.Client, req *http.Request) (int, []byte, http.Header, http.H
 	if err != nil {
 		return 0, nil, nil, nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }() // the body was read; a failed close changes nothing
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	return resp.StatusCode, b, resp.Header, resp.Trailer, err
 }

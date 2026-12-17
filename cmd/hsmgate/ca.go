@@ -21,6 +21,7 @@ import (
 	"github.com/zystem/hsmgate/internal/backend"
 	"github.com/zystem/hsmgate/internal/ca"
 	"github.com/zystem/hsmgate/internal/config"
+	"github.com/zystem/hsmgate/internal/say"
 )
 
 const caUsage = `usage:
@@ -145,7 +146,7 @@ func guessOwner() string {
 
 func runCA(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, caUsage)
+		say.Ln(stderr, caUsage)
 		return 2
 	}
 	sub := args[0]
@@ -173,7 +174,7 @@ func runCA(args []string, stdout, stderr io.Writer) int {
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	now := time.Now()
 	fail := func(err error) int {
-		fmt.Fprintln(stderr, "hsmgate:", err)
+		say.Ln(stderr, "hsmgate:", err)
 		return 1
 	}
 	var cfg *config.Config
@@ -207,21 +208,21 @@ func runCA(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return fail(err)
 		}
-		fmt.Fprintf(stdout, "authority %q (key: %s), valid until %s\n", c.Cert.Subject.CommonName, c.Meta.Mode, c.Cert.NotAfter.Format("2006-01-02"))
+		say.F(stdout, "authority %q (key: %s), valid until %s\n", c.Cert.Subject.CommonName, c.Meta.Mode, c.Cert.NotAfter.Format("2006-01-02"))
 		for _, e := range list {
-			fmt.Fprintf(stdout, "%s  %-6s  cn=%s  names=%s  until %s  sha256=%s\n", e.Serial, e.Kind, e.CN, e.Names, e.NotAfter, e.Fingerprint)
+			say.F(stdout, "%s  %-6s  cn=%s  names=%s  until %s  sha256=%s\n", e.Serial, e.Kind, e.CN, e.Names, e.NotAfter, e.Fingerprint)
 		}
 		return 0
 	case "setup":
 		if cfg == nil {
-			fmt.Fprintln(stderr, "hsmgate: setup needs -config hsmgate.yaml")
+			say.Ln(stderr, "hsmgate: setup needs -config hsmgate.yaml")
 			return 2
 		}
 		return caSetup(stdout, fail, cfg, cfgDir, *dir, *name, *days, ca.Mode(*mode), *cfgPath, *tokName, *label, *pinStdin, *owner, *dns, *ips, *clients, *out, given["out"], now)
 	case "server", "client":
 		return caIssue(stdout, stderr, fail, sub, cfg, cfgDir, *dir, *out, *cn, *dns, *ips, *uri, *days, *owner, *cfgPath, *tokName, *pinStdin, now)
 	}
-	fmt.Fprintln(stderr, caUsage)
+	say.Ln(stderr, caUsage)
 	return 2
 }
 
@@ -241,13 +242,13 @@ func caInit(stdout io.Writer, fail func(error) int, dir, name string, days int, 
 	}
 	switch o.Mode {
 	case ca.ModeFile:
-		fmt.Fprintf(stdout, "authority made in %s\n  %s (public: give it to clients as the trust anchor, and to the service as tls.client_ca)\n  %s (PRIVATE: it signs every certificate; keep it off the service host if you can)\n",
+		say.F(stdout, "authority made in %s\n  %s (public: give it to clients as the trust anchor, and to the service as tls.client_ca)\n  %s (PRIVATE: it signs every certificate; keep it off the service host if you can)\n",
 			dir, filepath.Join(dir, "ca.pem"), filepath.Join(dir, "ca.key"))
 	case ca.ModeSealed:
-		fmt.Fprintf(stdout, "authority made in %s, its key sealed to the token key %q of %q\n  %s (public: the trust anchor, and tls.client_ca)\n  %s (sealed: opens only with that token; it is no secret)\n  to issue a certificate: hsmgate ca server|client -dir %s -config %s ...\n",
+		say.F(stdout, "authority made in %s, its key sealed to the token key %q of %q\n  %s (public: the trust anchor, and tls.client_ca)\n  %s (sealed: opens only with that token; it is no secret)\n  to issue a certificate: hsmgate ca server|client -dir %s -config %s ...\n",
 			dir, label, tokName, filepath.Join(dir, "ca.pem"), filepath.Join(dir, "ca.key.sealed"), dir, cfgPath)
 	case ca.ModeToken:
-		fmt.Fprintf(stdout, "authority made in %s, its key is the key %q of the token %q (it never leaves the token)\n  %s (public: the trust anchor, and tls.client_ca)\n  to issue a certificate: hsmgate ca server|client -dir %s -config %s ...\n",
+		say.F(stdout, "authority made in %s, its key is the key %q of the token %q (it never leaves the token)\n  %s (public: the trust anchor, and tls.client_ca)\n  to issue a certificate: hsmgate ca server|client -dir %s -config %s ...\n",
 			dir, label, tokName, filepath.Join(dir, "ca.pem"), dir, cfgPath)
 	}
 	return 0
@@ -325,7 +326,7 @@ func serverRequest(cfg *config.Config, cn, dns, ips string, days int, stdout io.
 		for _, ip := range req.IPs {
 			names = append(names, ip.String())
 		}
-		fmt.Fprintf(stdout, "names guessed from listen: %q and the interfaces: %s\n  (other names: -dns and -ip)\n", cfg.Listen, strings.Join(names, ", "))
+		say.F(stdout, "names guessed from listen: %q and the interfaces: %s\n  (other names: -dns and -ip)\n", cfg.Listen, strings.Join(names, ", "))
 	}
 	return req, nil
 }
@@ -336,7 +337,7 @@ func caIssue(stdout, stderr io.Writer, fail func(error) int, sub string, cfg *co
 	if sub == "server" {
 		r, err := serverRequest(cfg, cn, dns, ips, days, stdout)
 		if err != nil {
-			fmt.Fprintln(stderr, "hsmgate:", err)
+			say.Ln(stderr, "hsmgate:", err)
 			return 2
 		}
 		req = r
@@ -346,7 +347,7 @@ func caIssue(stdout, stderr io.Writer, fail func(error) int, sub string, cfg *co
 		case cfg != nil && cfg.TLS.Cert != "" && cfg.TLS.Key != "":
 			certPath, keyPath, caPath = cfg.TLS.Cert, cfg.TLS.Key, cfg.TLS.ClientCA
 		default:
-			fmt.Fprintln(stderr, "hsmgate: -out DIR is required (or -config, whose tls: says where the files go)")
+			say.Ln(stderr, "hsmgate: -out DIR is required (or -config, whose tls: says where the files go)")
 			return 2
 		}
 	} else {
@@ -361,7 +362,7 @@ func caIssue(stdout, stderr io.Writer, fail func(error) int, sub string, cfg *co
 			out = filepath.Join(cfgDir, "clients")
 		}
 		if out == "" {
-			fmt.Fprintln(stderr, "hsmgate: -out DIR is required (or -config: the files go to clients/ next to it)")
+			say.Ln(stderr, "hsmgate: -out DIR is required (or -config: the files go to clients/ next to it)")
 			return 2
 		}
 		certPath, keyPath, caPath = filepath.Join(out, cn+".pem"), filepath.Join(out, cn+".key"), filepath.Join(out, "ca.pem")
@@ -399,13 +400,13 @@ func writeIssued(stdout io.Writer, c *ca.CA, req ca.Request, certPath, keyPath, 
 	if owner != "" {
 		who = ", owner " + owner
 	}
-	fmt.Fprintf(stdout, "%s certificate until %s\n  %s\n  %s (private, mode 0400%s)\n  %s (the authority's certificate)\n  sha256 %s\n", req.Kind, iss.NotAfter.Format("2006-01-02"), certPath, keyPath, who, caPath, iss.Fingerprint)
+	say.F(stdout, "%s certificate until %s\n  %s\n  %s (private, mode 0400%s)\n  %s (the authority's certificate)\n  sha256 %s\n", req.Kind, iss.NotAfter.Format("2006-01-02"), certPath, keyPath, who, caPath, iss.Fingerprint)
 	if req.Kind == ca.Server {
-		fmt.Fprintf(stdout, "\nin hsmgate.yaml:\ntls:\n  cert: %s\n  key: %s\n  client_ca: %s\n", certPath, keyPath, caPath)
+		say.F(stdout, "\nin hsmgate.yaml:\ntls:\n  cert: %s\n  key: %s\n  client_ca: %s\n", certPath, keyPath, caPath)
 	} else {
-		fmt.Fprintf(stdout, "\nin hsmgate.yaml, this client is known by one of:\n  identity: {cn: %s}\n  identity: {sha256: %s}\n", req.CN, iss.Fingerprint)
+		say.F(stdout, "\nin hsmgate.yaml, this client is known by one of:\n  identity: {cn: %s}\n  identity: {sha256: %s}\n", req.CN, iss.Fingerprint)
 		if len(req.URIs) > 0 {
-			fmt.Fprintf(stdout, "  identity: {uri: %q}\n", req.URIs[0])
+			say.F(stdout, "  identity: {uri: %q}\n", req.URIs[0])
 		}
 	}
 	return nil
@@ -443,9 +444,9 @@ func caSetup(stdout io.Writer, fail func(error) int, cfg *config.Config, cfgDir,
 		if code := caInit(stdout, fail, dir, name, 0, mode, cfgPath, tokName, label, pinStdin, now); code != 0 {
 			return code
 		}
-		fmt.Fprintln(stdout)
+		say.Ln(stdout)
 	} else {
-		fmt.Fprintf(stdout, "using the authority in %s\n\n", dir)
+		say.F(stdout, "using the authority in %s\n\n", dir)
 	}
 	c, closeTok, err := loadAuthority(dir, cfgPath, tokName, pinStdin)
 	if err != nil {
@@ -456,15 +457,15 @@ func caSetup(stdout io.Writer, fail func(error) int, cfg *config.Config, cfgDir,
 		return fail(err)
 	}
 	for _, n := range clientNames {
-		fmt.Fprintln(stdout)
+		say.Ln(stdout)
 		cr := ca.Request{Kind: ca.Client, CN: n, Days: days}
 		if err := writeIssued(stdout, c, cr, filepath.Join(clientDir, n+".pem"), filepath.Join(clientDir, n+".key"), filepath.Join(clientDir, "ca.pem"), "", now); err != nil {
 			return fail(err)
 		}
 	}
-	fmt.Fprintf(stdout, "\ndone. Start or restart the service (it reads these files at start); give each client its files (<name>.pem, <name>.key, ca.pem) and add it to clients: in %s.\n", cfgPath)
+	say.F(stdout, "\ndone. Start or restart the service (it reads these files at start); give each client its files (<name>.pem, <name>.key, ca.pem) and add it to clients: in %s.\n", cfgPath)
 	if len(clientNames) == 0 {
-		fmt.Fprintf(stdout, "a client certificate: hsmgate ca client -dir %s -config %s -cn NAME\n", dir, cfgPath)
+		say.F(stdout, "a client certificate: hsmgate ca client -dir %s -config %s -cn NAME\n", dir, cfgPath)
 	}
 	return 0
 }

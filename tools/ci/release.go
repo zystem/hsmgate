@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/zystem/hsmgate/internal/say"
 )
 
 var (
@@ -26,7 +28,7 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()                                      // opened to read only: nothing to flush
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode) // #nosec G304 -- as above
 	if err != nil {
 		return err
@@ -47,7 +49,7 @@ func sha256File(path string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // opened to read only: nothing to flush
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		return err
@@ -99,7 +101,7 @@ func tarGz(out string, names []string) error {
 			if err != nil {
 				return err
 			}
-			defer in.Close()
+			defer func() { _ = in.Close() }() // opened to read only: nothing to flush
 			_, err = io.Copy(tw, in)
 			return err
 		})
@@ -238,7 +240,7 @@ func chartpush(t *tool, args []string) error {
 		return fmt.Errorf("helm registry login: %w", err)
 	}
 	pushed, err := t.combined("", nil, "helm", "push", filepath.Join(*dist, "hsmgate-"+strings.TrimPrefix(tag, "v")+".tgz"), "oci://ghcr.io/"+owner+"/charts")
-	fmt.Fprint(t.stdout, pushed)
+	say.P(t.stdout, pushed)
 	if err != nil {
 		return fmt.Errorf("helm push: %w", err)
 	}
@@ -310,7 +312,7 @@ func attestOne(t *tool, dist, name, repo string) error {
 		if try == attestTries {
 			return fmt.Errorf("gh attestation download %s (%d tries): %w", name, try, err)
 		}
-		fmt.Fprintf(t.stderr, "attestation of %s not available yet (try %d of %d): %v\n", name, try, attestTries, err)
+		say.F(t.stderr, "attestation of %s not available yet (try %d of %d): %v\n", name, try, attestTries, err)
 		time.Sleep(attestWait)
 	}
 	bundle := name + ".intoto.jsonl"
@@ -328,7 +330,7 @@ func fileSHA256(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // opened to read only: nothing to flush
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		return "", err

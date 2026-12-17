@@ -131,7 +131,7 @@ func (f *Face) serve(w http.ResponseWriter, r *http.Request) {
 		// a token is never an authentication here; a client the policy knows gets a token that never expires, so that nothing tries to renew it.
 		// A certificate the policy does not know is refused here, so that such a client fails at its start and not at its first key.
 		if _, ok := f.Identify(r); !ok {
-			f.Audit.Write(audit.Event{TLSGroup: peer.TLSGroup(r), RequestID: requestID(r), Face: face, Op: "token-lookup", Result: "unauthenticated"})
+			_ = f.Audit.Write(audit.Event{TLSGroup: peer.TLSGroup(r), RequestID: requestID(r), Face: face, Op: "token-lookup", Result: "unauthenticated"}) // the call is refused either way; the log counts a failed line itself
 			fail(w, 403, "permission denied", false)
 			return
 		}
@@ -155,7 +155,7 @@ func (f *Face) serve(w http.ResponseWriter, r *http.Request) {
 	// a refusal is written down as well as can be; it has nothing to withhold
 	done := func(status int, result string, msg string, retry bool) {
 		ev.Result = result
-		f.Audit.Write(ev)
+		_ = f.Audit.Write(ev) // the call is refused either way; the log counts a failed line itself
 		fail(w, status, msg, retry)
 	}
 	// an answer is given only after the line that says so is written: with no log, nothing leaves
@@ -207,7 +207,7 @@ func (f *Face) serve(w http.ResponseWriter, r *http.Request) {
 	release, got := f.acquire(w, r)
 	if !got {
 		ev.Result = "busy"
-		f.Audit.Write(ev)
+		_ = f.Audit.Write(ev) // the call is refused either way; the log counts a failed line itself
 		return
 	}
 	defer release()
@@ -422,7 +422,7 @@ func requestID(r *http.Request) string {
 func reply(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(v)
+	_ = json.NewEncoder(w).Encode(v) // the client may have gone; nobody to tell
 }
 
 func fail(w http.ResponseWriter, status int, msg string, retry bool) {
@@ -432,7 +432,7 @@ func fail(w http.ResponseWriter, status int, msg string, retry bool) {
 
 func safeID(s string) bool {
 	for _, c := range s {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' && c != '_' && c != '.' {
 			return false
 		}
 	}

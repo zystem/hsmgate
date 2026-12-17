@@ -45,7 +45,7 @@ func checkELF(path string, pie bool, machine elf.Machine) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // opened to read only: nothing to flush
 	if machine != 0 && f.Machine != machine {
 		return fmt.Errorf("%s is for %v, not %v", path, f.Machine, machine)
 	}

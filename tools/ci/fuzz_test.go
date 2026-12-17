@@ -38,11 +38,11 @@ func TestFuzzWritesJUnitAndFailsWhenATargetFails(t *testing.T) {
 	f := newFake(t)
 	f.onRun = func(c call) error {
 		if len(c.args) > 1 && c.args[1] == "-list" {
-			say(c, goList)
+			reply(c, goList)
 			return nil
 		}
 		if strings.Contains(strings.Join(c.args, " "), "^FuzzTamper$") {
-			say(c, "--- FAIL: FuzzTamper\n    a changed text opened\n")
+			reply(c, "--- FAIL: FuzzTamper\n    a changed text opened\n")
 			return errors.New("exit status 1")
 		}
 		return nil

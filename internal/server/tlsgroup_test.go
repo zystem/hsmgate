@@ -54,8 +54,8 @@ func TestTLSGroupInTheAuditAndRequiredPostQuantum(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.HTTP.ErrorLog = newErrorLog(io.Discard) // the refused handshakes below are expected
-	go s.Serve(l)
-	defer s.HTTP.Close()
+	go func() { _ = s.Serve(l) }()            // ends with the server
+	defer func() { _ = s.HTTP.Close() }()     // clean-up at the end of the test
 	pool := x509.NewCertPool()
 	pool.AddCert(ca.x)
 	base := "https://" + l.Addr().String()
@@ -82,7 +82,7 @@ func TestTLSGroupInTheAuditAndRequiredPostQuantum(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		io.Copy(io.Discard, resp.Body)
+		_, _ = io.Copy(io.Discard, resp.Body) // the check that follows would show it
 		return resp.Body.Close()
 	}
 	lines := func() []audit.Event {

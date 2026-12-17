@@ -55,7 +55,7 @@ func call(port, op string, body map[string]string) (int, []byte) {
 	if err != nil {
 		fail("%s: %v", op, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }() // the body was read; a failed close changes nothing
 	out, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, out
 }
@@ -72,7 +72,7 @@ func main() {
 	if err != nil {
 		fail("%v", err)
 	}
-	defer os.RemoveAll(t)
+	defer func() { _ = os.RemoveAll(t) }() // clean-up of a temporary path; a leftover is harmless
 	bin := filepath.Join(t, "hsmgate")
 	build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, "./cmd/hsmgate")
 	build.Stdout, build.Stderr = os.Stdout, os.Stderr
@@ -108,7 +108,7 @@ clients:
 	up := false
 	for i := 0; i < 100 && !up; i++ { // up to 20 s: a card takes its time to open
 		if c, err := net.DialTimeout("tcp", "127.0.0.1:"+port, time.Second); err == nil {
-			c.Close()
+			_ = c.Close() // the error that made us stop is the one to report
 			up = true
 		} else {
 			time.Sleep(200 * time.Millisecond)

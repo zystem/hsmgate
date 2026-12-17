@@ -21,16 +21,20 @@ func TestUnlockExitStatus(t *testing.T) {
 	status := http.StatusOK
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
-		w.Write([]byte("{\"state\":\"ready\"}\n"))
+		_, _ = w.Write([]byte("{\"state\":\"ready\"}\n")) // the check that follows would show it
 	})}
-	go srv.Serve(l)
-	defer srv.Close()
+	go func() { _ = srv.Serve(l) }()   // ends with the server
+	defer func() { _ = srv.Close() }() // clean-up at the end of the test
 	cfg := filepath.Join(dir, "c.yaml")
-	os.WriteFile(filepath.Join(dir, "k"), []byte(strings.Repeat("11", 32)), 0o600)
-	os.WriteFile(cfg, []byte("listen: 127.0.0.1:0\ninsecure_loopback_client: t\nadmin_socket: "+sock+"\naudit: {file: "+filepath.Join(dir, "a.log")+"}\n"+
+	if err := os.WriteFile(filepath.Join(dir, "k"), []byte(strings.Repeat("11", 32)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, []byte("listen: 127.0.0.1:0\ninsecure_loopback_client: t\nadmin_socket: "+sock+"\naudit: {file: "+filepath.Join(dir, "a.log")+"}\n"+
 		"tokens: [{name: soft, type: soft, keys: {m: "+filepath.Join(dir, "k")+"}}]\n"+
 		"keys: {k: {versions: [{token: soft, label: m}], aad: {mode: fixed}}}\n"+
-		"clients: [{name: t, identity: {cn: t}, keys: {k: {ops: [encrypt]}}}]\n"), 0o600)
+		"clients: [{name: t, identity: {cn: t}, keys: {k: {ops: [encrypt]}}}]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	run := func() (string, error) {
 		cmd := exec.Command(os.Args[0], "unlock", "-config", cfg, "-token", "card", "-pin-stdin")
 		cmd.Env = append(os.Environ(), "HSMGATE_RUN_MAIN=1")

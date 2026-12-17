@@ -201,7 +201,7 @@ func (p *core) lookForToken() bool {
 	if p.ambiguous && !p.loggedIn {
 		p.dropSession() // look again: the other token may be gone
 	}
-	p.ensureSession() // the token not being there is what is waited for; what a try with the PIN answered goes to tried
+	_ = p.ensureSession() // the token not being there is what is waited for; what a try with the PIN answered goes to tried
 	return p.source != nil
 }
 
@@ -271,7 +271,7 @@ func (p *core) Close() {
 	p.closed = true
 	p.source = nil
 	if p.open {
-		p.m.Logout(p.sh)
+		_ = p.m.Logout(p.sh) // clean-up; the session is dropped or renewed next
 		p.dropSession()
 	}
 	for i := range p.pin {
@@ -316,7 +316,7 @@ func (p *core) note(err error) {
 
 func (p *core) dropSession() {
 	if p.open {
-		p.m.CloseSession(p.sh)
+		_ = p.m.CloseSession(p.sh) // clean-up; the session is dropped or renewed next
 	}
 	p.open, p.loggedIn = false, false
 	p.epoch++ // what was read in that session is no longer known to come from the card that is there now
@@ -416,7 +416,7 @@ func (p *PKCS11) find(label string, class uint) (pkcs11.ObjectHandle, error) {
 		return 0, p.sessionErr(err)
 	}
 	objs, _, err := p.m.FindObjects(p.sh, 1)
-	p.m.FindObjectsFinal(p.sh)
+	_ = p.m.FindObjectsFinal(p.sh) // clean-up; the session is dropped or renewed next
 	if err != nil {
 		return 0, p.sessionErr(err)
 	}

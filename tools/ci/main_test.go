@@ -19,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zystem/hsmgate/internal/say"
 )
 
 // the test binary can play the part of the programs under test (hsmgate, hsmgate-fips): CI_FAKE=1 and the name it is called by say which
@@ -77,9 +79,9 @@ func (f *fake) names() []string {
 	return n
 }
 
-func say(c call, text string) {
+func reply(c call, text string) {
 	if c.stdout != nil {
-		fmt.Fprint(c.stdout, text)
+		say.P(c.stdout, text)
 	}
 }
 
@@ -111,7 +113,7 @@ func TestTotalCoverageAndTheGate(t *testing.T) {
 		t.Fatal("no total line must be an error")
 	}
 	f := newFake(t)
-	f.onRun = func(c call) error { say(c, out); return nil }
+	f.onRun = func(c call) error { reply(c, out); return nil }
 	if err := coverage(f.tool, []string{"-min", "80", "-dir", "tui"}); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +136,7 @@ func TestGotestSkipsTools(t *testing.T) {
 	f := newFake(t)
 	f.onRun = func(c call) error {
 		if c.args[0] == "list" {
-			say(c, "m/cmd/a\nm/tools/ci\nm/internal/b\n")
+			reply(c, "m/cmd/a\nm/tools/ci\nm/internal/b\n")
 		}
 		return nil
 	}
@@ -313,11 +315,11 @@ func TestHelmcheck(t *testing.T) {
 			if len(c.args) == 5 && (c.args[4] == "tls.generate.enabled=false" || c.args[4] == "ingress.enabled=true") {
 				return errors.New("refused")
 			}
-			say(c, "rendered:"+strings.Join(c.args[3:], ","))
+			reply(c, "rendered:"+strings.Join(c.args[3:], ","))
 		}
 		if c.name == "/tmp/kubeconform" {
 			b, _ := io.ReadAll(c.stdin)
-			say(c, "checked "+string(b)+"\n")
+			reply(c, "checked "+string(b)+"\n")
 		}
 		return nil
 	}
@@ -354,7 +356,7 @@ func TestImagevuln(t *testing.T) {
 	f.onRun = func(c call) error {
 		switch {
 		case c.name == "docker" && c.args[0] == "create":
-			say(c, "abc123\n")
+			reply(c, "abc123\n")
 		case c.name == "docker" && c.args[0] == "cp":
 			return copyTo(os.Args[0], c.args[2])
 		}
@@ -374,7 +376,7 @@ func TestImagevuln(t *testing.T) {
 	f = newFake(t)
 	f.onRun = func(c call) error {
 		if c.name == "docker" && c.args[0] == "create" {
-			say(c, "abc\n")
+			reply(c, "abc\n")
 		}
 		if c.name == "docker" && c.args[0] == "cp" {
 			return errors.New("no such file")
@@ -418,7 +420,7 @@ func TestDCO(t *testing.T) {
 	git(t, dir, "commit", "-q", "--allow-empty", "-m", "ok\n\nSigned-off-by: A B <a@example.com>")
 	t.Chdir(dir)
 	f := newFake(t)
-	f.tool.run = realRun
+	f.run = realRun
 	f.env["BASE"] = base
 	f.env["HEAD"] = git(t, dir, "rev-parse", "HEAD")
 	if err := dco(f.tool, nil); err != nil {
@@ -453,12 +455,12 @@ func TestBenchsummary(t *testing.T) {
 	f.onRun = func(c call) error {
 		switch {
 		case c.name == "gh" && c.args[0] == "run" && c.args[1] == "list":
-			say(c, `[{"databaseId": 4242}]`)
+			reply(c, `[{"databaseId": 4242}]`)
 		case c.name == "go":
 			if len(c.args) == 4 { // old and new
-				say(c, "compared\n")
+				reply(c, "compared\n")
 			} else {
-				say(c, "baseline numbers\n")
+				reply(c, "baseline numbers\n")
 			}
 		}
 		return nil
@@ -474,14 +476,16 @@ func TestBenchsummary(t *testing.T) {
 		t.Fatalf("calls: %q", f.names())
 	}
 	// no earlier run: the baseline
-	os.Remove(summary)
+	if err := os.Remove(summary); err != nil {
+		t.Fatal(err)
+	}
 	f.calls = nil
 	f.onRun = func(c call) error {
 		if c.name == "gh" {
-			say(c, "[]")
+			reply(c, "[]")
 		}
 		if c.name == "go" {
-			say(c, "baseline numbers\n")
+			reply(c, "baseline numbers\n")
 		}
 		return nil
 	}
@@ -495,14 +499,16 @@ func TestBenchsummary(t *testing.T) {
 	// the download fails: the baseline too
 	f.onRun = func(c call) error {
 		if c.name == "gh" && c.args[1] == "list" {
-			say(c, `[{"databaseId": 7}]`)
+			reply(c, `[{"databaseId": 7}]`)
 		}
 		if c.name == "gh" && c.args[1] == "download" {
 			return errors.New("gone")
 		}
 		return nil
 	}
-	os.Remove(summary)
+	if err := os.Remove(summary); err != nil {
+		t.Fatal(err)
+	}
 	if err := benchsummary(f.tool, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -583,7 +589,7 @@ func TestTee(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "log")
 	f := newFake(t)
-	f.onRun = func(c call) error { say(c, "hello\n"); return nil }
+	f.onRun = func(c call) error { reply(c, "hello\n"); return nil }
 	if err := tee(f.tool, []string{file, "prog", "-x"}); err != nil {
 		t.Fatal(err)
 	}
@@ -595,7 +601,7 @@ func TestTee(t *testing.T) {
 	}
 	// the status of the command is the status of tee
 	real := newFake(t)
-	real.tool.run = realRun
+	real.run = realRun
 	false_, err := exec.LookPath("false")
 	if err != nil {
 		t.Skip("no false(1)")
@@ -729,7 +735,7 @@ func TestChartpush(t *testing.T) {
 	d := "sha256:" + strings.Repeat("ab", 32)
 	f.onRun = func(c call) error {
 		if c.name == "helm" && c.args[0] == "push" {
-			say(c, "Pushed: x\nDigest: "+d+"\n")
+			reply(c, "Pushed: x\nDigest: "+d+"\n")
 		}
 		if c.name == "helm" && c.args[0] == "registry" {
 			b, _ := io.ReadAll(c.stdin)
@@ -752,7 +758,7 @@ func TestChartpush(t *testing.T) {
 	}
 	f.onRun = func(c call) error {
 		if c.name == "helm" && c.args[0] == "push" {
-			say(c, "Digest: sha256:short\n")
+			reply(c, "Digest: sha256:short\n")
 		}
 		return nil
 	}

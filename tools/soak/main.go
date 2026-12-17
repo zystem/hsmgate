@@ -126,7 +126,7 @@ func run(o options) int {
 	if err != nil {
 		die("%v", err)
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }() // clean-up of a temporary path; a leftover is harmless
 	h := &harness{o: o, dir: dir, errMsg: map[string]int{}, lat: map[string][]latency{}}
 	if err := h.setup(); err != nil {
 		die("setup: %v", err)
@@ -209,7 +209,7 @@ func (h *harness) setup() error {
 		return err
 	}
 	h.addr = l.Addr().String()
-	l.Close()
+	_ = l.Close() // the error that made us stop is the one to report
 	adminSock := filepath.Join(h.dir, "a.sock")
 	base := fmt.Sprintf(`listen: %s
 tls: {cert: %s, key: %s, client_ca: %s}
@@ -290,19 +290,19 @@ func (h *harness) startService() error {
 	}
 	for i := 0; i < 100; i++ {
 		if c, err := net.Dial("tcp", h.addr); err == nil {
-			c.Close()
+			_ = c.Close() // the error that made us stop is the one to report
 			if _, err := h.get("/metrics"); err == nil {
 				return nil
 			}
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	h.proc.Process.Kill()
+	_ = h.proc.Process.Kill() // the process may have exited already
 	return fmt.Errorf("the service did not come up (see %s)", filepath.Join(h.o.out, "service.log"))
 }
 
 func (h *harness) stopService() int {
-	h.proc.Process.Signal(syscall.SIGTERM)
+	_ = h.proc.Process.Signal(syscall.SIGTERM) // the process may have exited already
 	done := make(chan error, 1)
 	go func() { done <- h.proc.Wait() }()
 	select {
@@ -315,7 +315,7 @@ func (h *harness) stopService() int {
 		}
 		return 0
 	case <-time.After(30 * time.Second):
-		h.proc.Process.Kill()
+		_ = h.proc.Process.Kill() // the process may have exited already
 		return -2
 	}
 }
@@ -326,7 +326,7 @@ func (h *harness) get(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }() // the body was read; a failed close changes nothing
 	b, err := io.ReadAll(resp.Body)
 	if err == nil && resp.StatusCode != 200 {
 		err = fmt.Errorf("%s: HTTP %d", path, resp.StatusCode)
@@ -340,7 +340,7 @@ func (h *harness) save(name, path string) {
 		fmt.Fprintln(os.Stderr, "soak:", err)
 		return
 	}
-	os.WriteFile(filepath.Join(h.o.out, name), b, 0o644) // #nosec G306 -- results
+	keep(filepath.Join(h.o.out, name), b)
 }
 
 // ---- load ----
@@ -420,8 +420,8 @@ func (h *harness) drive() []string {
 	}
 	var fails []string
 	var samples []sample
-	sf, _ := os.Create(filepath.Join(o.out, "samples.jsonl")) // #nosec G304
-	defer sf.Close()
+	sf := createResults(filepath.Join(o.out, "samples.jsonl"))
+	defer sf.close()
 	warm := time.Duration(float64(o.duration) * o.warmup)
 	savedStart, cpuStarted := false, false
 	reloads, reloadFails := 0, 0
@@ -454,7 +454,7 @@ loop:
 		}
 		samples = append(samples, s)
 		b, _ := json.Marshal(s)
-		fmt.Fprintf(sf, "%s\n", b)
+		sf.line(b)
 		fmt.Printf("t=%4.0fs rounds=%-8d errors=%-4d goroutines=%-4.0f heap=%6.1fMiB rss=%6.1fMiB fds=%-3.0f reloads=%d\n", s.T, s.Rounds, s.Errors, s.Goroutines, s.HeapAlloc/(1<<20), s.Resident/(1<<20), s.FDs, reloads)
 		since := time.Since(h.start)
 		if !savedStart && since >= warm {
@@ -472,7 +472,7 @@ loop:
 	if s, err := h.reader(); err == nil {
 		samples = append(samples, s)
 		b, _ := json.Marshal(s)
-		fmt.Fprintf(sf, "%s\n", b)
+		sf.line(b)
 	}
 	h.save("heap-end.pb.gz", "/debug/pprof/heap?gc=1")
 	h.save("goroutines-end.txt", "/debug/pprof/goroutine?debug=2")
@@ -494,7 +494,7 @@ func (h *harness) heapDiff() {
 	if err != nil {
 		out = append(out, []byte("\n(go tool pprof failed: "+err.Error()+")")...)
 	}
-	os.WriteFile(filepath.Join(h.o.out, "heap-diff.txt"), out, 0o644) // #nosec G306
+	keep(filepath.Join(h.o.out, "heap-diff.txt"), out)
 	fmt.Printf("\nwhat grew in the heap (end minus start of the measured part):\n%s\n", firstLines(string(out), 14))
 }
 
@@ -636,5 +636,40 @@ func (h *harness) audit() []string {
 func (h *harness) writeReport(fails []string) {
 	r := map[string]any{"rounds": h.rounds.Load(), "errors": h.errs.Load(), "duration_seconds": time.Since(h.start).Seconds(), "passed": len(fails) == 0, "failures": fails}
 	b, _ := json.MarshalIndent(r, "", "  ")
-	os.WriteFile(filepath.Join(h.o.out, "report.json"), append(b, '\n'), 0o644) // #nosec G306
+	keep(filepath.Join(h.o.out, "report.json"), append(b, '\n'))
+}
+
+// keep writes a file of results; a failure is told on the screen (the run goes on: the other results are still worth having).
+func keep(path string, b []byte) {
+	if err := os.WriteFile(path, b, 0o644); err != nil { // #nosec G306 -- results
+		fmt.Fprintln(os.Stderr, "soak:", err)
+	}
+}
+
+// resultsFile is a file of results written line by line. It remembers the first failed write and tells it once, at the end, so that a lost sample is not silent.
+type resultsFile struct {
+	f   *os.File
+	err error
+}
+
+func createResults(path string) *resultsFile {
+	f, err := os.Create(path) // #nosec G304 -- the results folder of the run
+	return &resultsFile{f: f, err: err}
+}
+
+func (r *resultsFile) line(b []byte) {
+	if r.err == nil {
+		_, r.err = r.f.Write(append(b, '\n'))
+	}
+}
+
+func (r *resultsFile) close() {
+	if r.f != nil {
+		if err := r.f.Close(); r.err == nil {
+			r.err = err
+		}
+	}
+	if r.err != nil {
+		fmt.Fprintln(os.Stderr, "soak: samples.jsonl:", r.err)
+	}
 }

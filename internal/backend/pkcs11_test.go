@@ -218,7 +218,9 @@ func TestLostSessionIsRetryableAndLogsInAgainWithoutNewPINTries(t *testing.T) {
 	f := newFake()
 	p := newPKCS11(cfg(), f)
 	peer, want := peerOf(t, f)
-	p.Unlock([]byte("123456"))
+	if err := p.Unlock([]byte("123456")); err != nil {
+		t.Fatal(err)
+	}
 	f.deriveErr = pkcs11.Error(pkcs11.CKR_SESSION_CLOSED)
 	if _, err := p.Derive("m", peer); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("%v", err)
@@ -262,7 +264,7 @@ func TestUnlockWhenLoggedInKeepsTheRightPIN(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	f.deriveErr = pkcs11.Error(pkcs11.CKR_SESSION_CLOSED)
-	p.Derive("m", peer) // the session is lost
+	_, _ = p.Derive("m", peer) // the session is lost: this call is the one that meets it, its answer is checked next
 	got, err := p.Derive("m", peer)
 	if err != nil || !bytes.Equal(got, want) {
 		t.Errorf("relogin with the remembered PIN: %v", err)
@@ -299,10 +301,12 @@ func TestPointsAreReadAgainInANewSession(t *testing.T) {
 		t.Fatal("cache not used within a session")
 	}
 	f.deriveErr = pkcs11.Error(pkcs11.CKR_SESSION_CLOSED)
-	p.Unlock([]byte("123456"))
+	if err := p.Unlock([]byte("123456")); err != nil {
+		t.Fatal(err)
+	}
 	peer, _ := peerOf(t, f)
-	p.Derive("m", peer) // the session is lost
-	p.Unlock([]byte("123456"))
+	_, _ = p.Derive("m", peer)     // the session is lost: this call is the one that meets it, its answer is checked next
+	_ = p.Unlock([]byte("123456")) // the token is still unlocked, so this is refused; the point is the new session, which Point reads next
 	second, err := p.Point("m")
 	if err != nil || bytes.Equal(second, first) || !bytes.Equal(second, f.priv.PublicKey().Bytes()) {
 		t.Errorf("stale point after a new session: %v", err)
@@ -337,7 +341,9 @@ func TestPointIsNotServedFromTheCacheAfterTheSessionWasDropped(t *testing.T) {
 func TestRetiredTokenOpensNoSession(t *testing.T) {
 	f := newFake()
 	p := newPKCS11(cfg(), f)
-	p.Unlock([]byte("123456"))
+	if err := p.Unlock([]byte("123456")); err != nil {
+		t.Fatal(err)
+	}
 	p.Close()
 	opens := f.opens
 	peer, _ := peerOf(t, f)
@@ -380,20 +386,20 @@ func TestRefusedPINIsWipedFromMemory(t *testing.T) {
 	if err := p.Unlock([]byte("123456")); err != nil {
 		t.Fatal(err)
 	}
-	kept := p.core.pin
+	kept := p.pin
 	if string(kept) != "123456" {
 		t.Fatalf("no PIN kept: %q", kept)
 	}
 	// the session is lost and the PIN that is kept is refused now (the card was changed)
 	f.pin = "654321"
-	p.core.mu.Lock()
-	p.core.loggedIn = false
-	err := p.core.login(p.core.pin)
-	p.core.mu.Unlock()
+	p.mu.Lock()
+	p.loggedIn = false
+	err := p.login(p.pin)
+	p.mu.Unlock()
 	if !errors.Is(err, ErrPINRefused) {
 		t.Fatalf("%v", err)
 	}
-	if !bytes.Equal(kept, make([]byte, len(kept))) || p.core.pin != nil {
+	if !bytes.Equal(kept, make([]byte, len(kept))) || p.pin != nil {
 		t.Errorf("the kept PIN was not wiped: %q", kept)
 	}
 }

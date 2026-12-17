@@ -63,7 +63,9 @@ func newRig(t *testing.T) *rig {
 	files := map[string]string{}
 	for i, n := range []string{"m1", "m2", "m3", "m4", "m5"} {
 		p := filepath.Join(dir, n)
-		os.WriteFile(p, []byte(strings.Repeat(string(rune('1'+i)), 64)), 0o600)
+		if err := os.WriteFile(p, []byte(strings.Repeat(string(rune('1'+i)), 64)), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		files[n] = p
 	}
 	rk, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -72,7 +74,9 @@ func newRig(t *testing.T) *rig {
 	}
 	der, _ := x509.MarshalPKIXPublicKey(&rk.PublicKey)
 	pubFile := filepath.Join(dir, "sa.pub")
-	os.WriteFile(pubFile, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o644)
+	if err := os.WriteFile(pubFile, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	cfg, err := config.Parse([]byte(`
 kmsgrpc: {enabled: true, allow_any_audience: true}
 tokens: [{name: soft, type: soft, keys: {m1: ` + files["m1"] + `, m2: ` + files["m2"] + `, m3: ` + files["m3"] + `, m4: ` + files["m4"] + `, m5: ` + files["m5"] + `}}]
@@ -129,7 +133,7 @@ func (r *rig) rpc(method, bearer string, req *writer) (int, string, *reader) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }() // clean-up at the end of the test
 	b, _ := io.ReadAll(resp.Body)
 	if resp.ProtoMajor != 2 {
 		r.t.Fatalf("not h2: %s", resp.Proto)
@@ -168,8 +172,10 @@ func TestEndToEnd(t *testing.T) {
 		TokenType   string `json:"token_type"`
 		ExpiresIn   int    `json:"expires_in"`
 	}
-	json.NewDecoder(resp.Body).Decode(&tk)
-	resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(&tk); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close() // clean-up; the test is over with it
 	if resp.StatusCode != 200 || tk.TokenType != "Bearer" || tk.AccessToken == "" || tk.ExpiresIn < 590 || tk.ExpiresIn > 600 {
 		t.Fatalf("token: %d %+v", resp.StatusCode, tk)
 	}
@@ -286,7 +292,7 @@ func TestTokenEndpointRefusals(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close() // clean-up; the test is over with it
 		if resp.StatusCode != 400 {
 			t.Errorf("%s: %d", name, resp.StatusCode)
 		}
@@ -455,7 +461,7 @@ func TestAudienceAndSubject(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close() // clean-up; the test is over with it
 		return resp.StatusCode
 	}
 	call := func(bearer string) int {
@@ -507,11 +513,11 @@ func TestTokenDiesWithItsKey(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }() // clean-up at the end of the test
 		var tk struct {
 			AccessToken string `json:"access_token"`
 		}
-		json.NewDecoder(resp.Body).Decode(&tk)
+		_ = json.NewDecoder(resp.Body).Decode(&tk) // the check that follows would show it
 		return resp.StatusCode, tk.AccessToken
 	}
 	call := func(tok string) int {
@@ -528,7 +534,9 @@ func TestTokenDiesWithItsKey(t *testing.T) {
 	}
 	other, _ := rsa.GenerateKey(rand.Reader, 2048)
 	der, _ := x509.MarshalPKIXPublicKey(&other.PublicKey)
-	os.WriteFile(r.cfg.Clients[0].JWT.PublicKeyFile, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o644)
+	if err := os.WriteFile(r.cfg.Clients[0].JWT.PublicKeyFile, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	reload()
 	r.log.Reset()
 	if c := call(tok); c != cUnauth || !strings.Contains(r.log.String(), `"result":"credential_changed"`) {
