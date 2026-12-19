@@ -563,121 +563,167 @@ func wipe(b []byte) {
 
 // ---- decrypt ----
 
+// decrypt is one run of hsmgate decrypt: its flags and where its words go.
+type decrypt struct {
+	c              common
+	flags          ioFlags
+	mode           os.FileMode
+	cl             *client.Client
+	stdin          io.Reader
+	stdout, stderr io.Writer
+}
+
 // runDecrypt: the same flags as encrypt; the input is ciphertext and the output is the value.
 func runDecrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("decrypt", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	var c common
-	c.add(fs)
-	var io_ ioFlags
-	io_.add(fs, false)
+	d := &decrypt{stdin: stdin, stdout: stdout, stderr: stderr}
+	d.c.add(fs)
+	d.flags.add(fs, false)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	usage := func(err error) int { say.Ln(stderr, "hsmgate decrypt:", err); return 2 }
-	if err := io_.checkSingle(fs); err != nil {
-		return usage(err)
+	if err := d.setup(fs); err != nil {
+		return d.usage(err)
 	}
-	mode, err := io_.fileMode()
-	if err != nil {
-		return usage(err)
+	if !d.flags.multi() {
+		return d.one()
 	}
-	cl, err := c.client()
-	if err != nil {
-		return usage(err)
-	}
-	open := func(ct, ctx string) ([]byte, error) {
-		var p []byte
-		err := client.Retry(context.Background(), c.wait, func() (e error) {
-			p, e = cl.Decrypt(context.Background(), ct, ctx)
-			return
-		}, nil)
-		return p, err
-	}
+	return d.many()
+}
 
-	if !io_.multi() { // one value
-		raw, err := readValue(io_.in, stdin, stderr)
-		if err != nil {
-			say.Ln(stderr, "hsmgate decrypt:", err)
-			return 1
-		}
-		p, err := open(strings.TrimSpace(string(raw)), io_.context)
-		if err != nil {
-			say.Ln(stderr, "hsmgate decrypt:", client.Explain(err, c.key, io_.context))
-			return 1
-		}
-		defer wipe(p)
-		if io_.out == "-" {
-			if _, err := stdout.Write(p); err != nil {
-				say.Ln(stderr, "hsmgate decrypt:", err)
-				return 1
-			}
-			return 0
-		}
-		if err := writeAtomic(io_.out, p, 0o600); err != nil {
-			say.Ln(stderr, "hsmgate decrypt:", err)
+func (d *decrypt) usage(err error) int {
+	say.Ln(d.stderr, "hsmgate decrypt:", err)
+	return 2
+}
+
+// setup reads the flags that depend on each other and opens the client; every error is one of usage.
+func (d *decrypt) setup(fs *flag.FlagSet) error {
+	if err := d.flags.checkSingle(fs); err != nil {
+		return err
+	}
+	mode, err := d.flags.fileMode()
+	if err != nil {
+		return err
+	}
+	d.mode = mode
+	d.cl, err = d.c.client()
+	return err
+}
+
+func (d *decrypt) open(ct, ctx string) ([]byte, error) {
+	var p []byte
+	err := client.Retry(context.Background(), d.c.wait, func() (err error) {
+		p, err = d.cl.Decrypt(context.Background(), ct, ctx)
+		return
+	}, nil)
+	return p, err
+}
+
+// one opens the one value of -in.
+func (d *decrypt) one() int {
+	raw, err := readValue(d.flags.in, d.stdin, d.stderr)
+	if err != nil {
+		say.Ln(d.stderr, "hsmgate decrypt:", err)
+		return 1
+	}
+	p, err := d.open(strings.TrimSpace(string(raw)), d.flags.context)
+	if err != nil {
+		say.Ln(d.stderr, "hsmgate decrypt:", client.Explain(err, d.c.key, d.flags.context))
+		return 1
+	}
+	defer wipe(p)
+	if d.flags.out == "-" {
+		if _, err := d.stdout.Write(p); err != nil {
+			say.Ln(d.stderr, "hsmgate decrypt:", err)
 			return 1
 		}
 		return 0
 	}
-
-	// many values: all are opened first; nothing is written unless all were, so a pod gets all its files or none (the init container fails)
-	if io_.prefix == "" {
-		return usage(errors.New("-in-dir and -in-files need -context-prefix"))
-	}
-	prefix := expandPrefix(io_.prefix)
-	pairs, isUsage, err := io_.plan(false)
-	if err != nil {
-		if isUsage {
-			return usage(err)
-		}
-		say.Ln(stderr, "hsmgate decrypt:", err)
+	if err := writeAtomic(d.flags.out, p, 0o600); err != nil {
+		say.Ln(d.stderr, "hsmgate decrypt:", err)
 		return 1
 	}
-	type opened struct {
-		pair
-		plain []byte
+	return 0
+}
+
+// openedFile is a pair whose value was opened.
+type openedFile struct {
+	pair
+	plain []byte
+}
+
+// many opens the values of -in-dir and -in-files: all are opened first; nothing is written unless all were, so a pod gets all its files or none (the init container fails).
+func (d *decrypt) many() int {
+	if d.flags.prefix == "" {
+		return d.usage(errors.New("-in-dir and -in-files need -context-prefix"))
 	}
-	var items []opened
+	prefix := expandPrefix(d.flags.prefix)
+	pairs, isUsage, err := d.flags.plan(false)
+	if err != nil {
+		if isUsage {
+			return d.usage(err)
+		}
+		say.Ln(d.stderr, "hsmgate decrypt:", err)
+		return 1
+	}
+	items, ok := d.openAll(pairs, prefix)
 	defer func() {
 		for _, it := range items {
 			wipe(it.plain)
 		}
 	}()
-	failed := false
-	for _, p := range pairs {
-		raw, err := os.ReadFile(p.in)
-		if err != nil {
-			say.F(stderr, "hsmgate decrypt: %s: %v\n", p.name, err)
-			failed = true
-			continue
-		}
-		ct := strings.TrimSpace(string(raw))
-		if ct == "" {
-			say.F(stderr, "hsmgate decrypt: %s: the file is empty\n", p.name)
-			failed = true
-			continue
-		}
-		ctx := prefix + p.name
-		v, err := open(ct, ctx)
-		if err != nil {
-			say.F(stderr, "hsmgate decrypt: %s: %s\n", p.name, client.Explain(err, c.key, ctx))
-			failed = true
-			continue
-		}
-		items = append(items, opened{p, v})
-	}
-	if failed {
+	if !ok {
 		return 1
 	}
 	if len(items) == 0 {
-		say.Ln(stderr, "hsmgate decrypt: no ciphertext files")
+		say.Ln(d.stderr, "hsmgate decrypt: no ciphertext files")
 		return 1
 	}
+	return d.writeFiles(items)
+}
+
+// openAll opens every pair and says what went wrong with each; ok is false when any did.
+func (d *decrypt) openAll(pairs []pair, prefix string) (items []openedFile, ok bool) {
+	ok = true
+	for _, p := range pairs {
+		v, good := d.openPair(p, prefix)
+		if !good {
+			ok = false
+			continue
+		}
+		items = append(items, openedFile{p, v})
+	}
+	return items, ok
+}
+
+// openPair opens the file of one pair.
+func (d *decrypt) openPair(p pair, prefix string) ([]byte, bool) {
+	raw, err := os.ReadFile(p.in)
+	if err != nil {
+		say.F(d.stderr, "hsmgate decrypt: %s: %v\n", p.name, err)
+		return nil, false
+	}
+	ct := strings.TrimSpace(string(raw))
+	if ct == "" {
+		say.F(d.stderr, "hsmgate decrypt: %s: the file is empty\n", p.name)
+		return nil, false
+	}
+	ctx := prefix + p.name
+	v, err := d.open(ct, ctx)
+	if err != nil {
+		say.F(d.stderr, "hsmgate decrypt: %s: %s\n", p.name, client.Explain(err, d.c.key, ctx))
+		return nil, false
+	}
+	return v, true
+}
+
+// writeFiles writes a file for each value; when one cannot be written the others are removed.
+func (d *decrypt) writeFiles(items []openedFile) int {
 	var written []string
 	for _, it := range items {
 		if err := os.MkdirAll(filepath.Dir(it.out), 0o750); err == nil {
-			err = writeAtomic(it.out, it.plain, mode)
+			err = writeAtomic(it.out, it.plain, d.mode)
 			if err == nil {
 				written = append(written, it.out)
 				continue
@@ -686,7 +732,7 @@ func runDecrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		for _, w := range written {
 			_ = os.Remove(w) // clean-up on the error path; the first error is returned
 		}
-		say.F(stderr, "hsmgate decrypt: %s: cannot be written\n", it.out)
+		say.F(d.stderr, "hsmgate decrypt: %s: cannot be written\n", it.out)
 		return 1
 	}
 	names := make([]string, len(items))
@@ -694,7 +740,7 @@ func runDecrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		names[i] = it.name
 	}
 	sort.Strings(names)
-	say.F(stderr, "decrypted %d value(s): %s\n", len(items), strings.Join(names, ", "))
+	say.F(d.stderr, "decrypted %d value(s): %s\n", len(items), strings.Join(names, ", "))
 	return 0
 }
 

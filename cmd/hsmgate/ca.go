@@ -60,26 +60,13 @@ func guessNames(listen, hostname string, addrs []net.Addr) (dns []string, ips []
 		host = listen
 	}
 	var all []net.IP
-	switch ip := net.ParseIP(host); {
-	case ip != nil && !ip.IsUnspecified():
+	if ip := net.ParseIP(host); ip != nil && !ip.IsUnspecified() {
 		all = append(all, ip)
-	default:
+	} else {
 		if host != "" && ip == nil && validHost(host) {
 			dnsSet[host] = true
 		}
-		var v4, v6 []net.IP
-		for _, a := range addrs {
-			n, ok := a.(*net.IPNet)
-			if !ok || !n.IP.IsGlobalUnicast() || n.IP.IsLinkLocalUnicast() {
-				continue
-			}
-			if n.IP.To4() != nil {
-				v4 = append(v4, n.IP)
-			} else {
-				v6 = append(v6, n.IP)
-			}
-		}
-		all = append(v4, v6...)
+		all = globalIPs(addrs)
 	}
 	if len(all) > maxGuessedIPs {
 		all = all[:maxGuessedIPs]
@@ -99,6 +86,23 @@ func guessNames(listen, hostname string, addrs []net.Addr) (dns []string, ips []
 	}
 	sort.Strings(dns)
 	return dns, ips
+}
+
+// globalIPs are the global unicast addresses (not link-local), IPv4 first.
+func globalIPs(addrs []net.Addr) []net.IP {
+	var v4, v6 []net.IP
+	for _, a := range addrs {
+		n, ok := a.(*net.IPNet)
+		if !ok || !n.IP.IsGlobalUnicast() || n.IP.IsLinkLocalUnicast() {
+			continue
+		}
+		if n.IP.To4() != nil {
+			v4 = append(v4, n.IP)
+		} else {
+			v6 = append(v6, n.IP)
+		}
+	}
+	return append(v4, v6...)
 }
 
 // interfaceAddrs are the addresses of the interfaces that are up, without the virtual ones of containers and bridges (docker, veth, br-, virbr, cni, flannel, tun/tap): they are not
@@ -187,11 +191,7 @@ func runCA(args []string, stdout, stderr io.Writer) int {
 		cfg, cfgDir = c, filepath.Dir(*cfgPath)
 	}
 	if *dir == "" {
-		if cfg == nil {
-			*dir = "ca"
-		} else {
-			*dir = filepath.Join(cfgDir, "ca")
-		}
+		*dir = defaultCADir(cfg, cfgDir)
 	}
 	if *owner == "" {
 		*owner = guessOwner()
@@ -200,19 +200,7 @@ func runCA(args []string, stdout, stderr io.Writer) int {
 	case "init":
 		return caInit(stdout, fail, *dir, *name, *days, ca.Mode(*mode), *cfgPath, *tokName, *label, *pinStdin, now)
 	case "list":
-		c, err := ca.Open(*dir)
-		if err != nil {
-			return fail(err)
-		}
-		list, err := c.List()
-		if err != nil {
-			return fail(err)
-		}
-		say.F(stdout, "authority %q (key: %s), valid until %s\n", c.Cert.Subject.CommonName, c.Meta.Mode, c.Cert.NotAfter.Format("2006-01-02"))
-		for _, e := range list {
-			say.F(stdout, "%s  %-6s  cn=%s  names=%s  until %s  sha256=%s\n", e.Serial, e.Kind, e.CN, e.Names, e.NotAfter, e.Fingerprint)
-		}
-		return 0
+		return caList(stdout, fail, *dir)
 	case "setup":
 		if cfg == nil {
 			say.Ln(stderr, "hsmgate: setup needs -config hsmgate.yaml")
@@ -224,6 +212,31 @@ func runCA(args []string, stdout, stderr io.Writer) int {
 	}
 	say.Ln(stderr, caUsage)
 	return 2
+}
+
+// defaultCADir is ca/ next to the configuration, or ca in the current directory when there is none.
+func defaultCADir(cfg *config.Config, cfgDir string) string {
+	if cfg == nil {
+		return "ca"
+	}
+	return filepath.Join(cfgDir, "ca")
+}
+
+// caList prints the authority and every certificate it made.
+func caList(stdout io.Writer, fail func(error) int, dir string) int {
+	c, err := ca.Open(dir)
+	if err != nil {
+		return fail(err)
+	}
+	list, err := c.List()
+	if err != nil {
+		return fail(err)
+	}
+	say.F(stdout, "authority %q (key: %s), valid until %s\n", c.Cert.Subject.CommonName, c.Meta.Mode, c.Cert.NotAfter.Format("2006-01-02"))
+	for _, e := range list {
+		say.F(stdout, "%s  %-6s  cn=%s  names=%s  until %s  sha256=%s\n", e.Serial, e.Kind, e.CN, e.Names, e.NotAfter, e.Fingerprint)
+	}
+	return 0
 }
 
 func caInit(stdout io.Writer, fail func(error) int, dir, name string, days int, mode ca.Mode, cfgPath, tokName, label string, pinStdin bool, now time.Time) int {
