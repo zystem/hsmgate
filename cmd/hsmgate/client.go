@@ -105,40 +105,73 @@ type pair struct{ in, out, name string }
 
 // plan turns the flags into pairs. A usage error (exit code 2) is returned as usage=true.
 func (f *ioFlags) plan(manifest bool) (pairs []pair, usage bool, err error) {
-	if len(f.outFiles) > 0 && len(f.inFiles) == 0 {
-		return nil, true, errors.New("-out-files needs -in-files")
-	}
-	if manifest && (f.outDir != "" || len(f.outFiles) > 0) {
-		return nil, true, errors.New("-k8s prints a Secret manifest: it cannot be combined with -out-dir or -out-files")
-	}
-	if len(f.outFiles) > 0 && len(f.outFiles) != len(f.inFiles) {
-		return nil, true, fmt.Errorf("-in-files has %d element(s) and -out-files has %d: the lists must be of the same length", len(f.inFiles), len(f.outFiles))
+	if err := f.checkPlanFlags(manifest); err != nil {
+		return nil, true, err
 	}
 	needOut := !manifest
-	if f.inDir != "" {
-		if needOut && f.outDir == "" {
-			return nil, true, errors.New("-in-dir needs -out-dir")
-		}
-		entries, err := os.ReadDir(f.inDir)
-		if err != nil {
-			return nil, false, err
-		}
-		for _, e := range entries {
-			n := e.Name()
-			// a Secret volume holds ..data and ..2026_… (the machinery of atomic updates) next to the symbolic links that are the fields
-			if strings.HasPrefix(n, ".") {
-				continue
-			}
-			if st, err := os.Stat(filepath.Join(f.inDir, n)); err != nil || !st.Mode().IsRegular() { // follows the link
-				continue
-			}
-			p := pair{in: filepath.Join(f.inDir, n), name: n}
-			if needOut {
-				p.out = filepath.Join(f.outDir, n)
-			}
-			pairs = append(pairs, p)
-		}
+	if f.inDir != "" && needOut && f.outDir == "" {
+		return nil, true, errors.New("-in-dir needs -out-dir")
 	}
+	pairs, err = f.dirPairs(needOut)
+	if err != nil {
+		return nil, false, err
+	}
+	more, err := f.filePairs(needOut)
+	if err != nil {
+		return nil, true, err
+	}
+	pairs = append(pairs, more...)
+	if err := f.nameAndCheck(pairs); err != nil {
+		return nil, true, err
+	}
+	return pairs, false, nil
+}
+
+// checkPlanFlags refuses the flags that cannot go together.
+func (f *ioFlags) checkPlanFlags(manifest bool) error {
+	if len(f.outFiles) > 0 && len(f.inFiles) == 0 {
+		return errors.New("-out-files needs -in-files")
+	}
+	if manifest && (f.outDir != "" || len(f.outFiles) > 0) {
+		return errors.New("-k8s prints a Secret manifest: it cannot be combined with -out-dir or -out-files")
+	}
+	if len(f.outFiles) > 0 && len(f.outFiles) != len(f.inFiles) {
+		return fmt.Errorf("-in-files has %d element(s) and -out-files has %d: the lists must be of the same length", len(f.inFiles), len(f.outFiles))
+	}
+	return nil
+}
+
+// dirPairs makes a pair of every regular file of -in-dir.
+func (f *ioFlags) dirPairs(needOut bool) ([]pair, error) {
+	if f.inDir == "" {
+		return nil, nil
+	}
+	entries, err := os.ReadDir(f.inDir)
+	if err != nil {
+		return nil, err
+	}
+	var pairs []pair
+	for _, e := range entries {
+		n := e.Name()
+		// a Secret volume holds ..data and ..2026_… (the machinery of atomic updates) next to the symbolic links that are the fields
+		if strings.HasPrefix(n, ".") {
+			continue
+		}
+		if st, err := os.Stat(filepath.Join(f.inDir, n)); err != nil || !st.Mode().IsRegular() { // follows the link
+			continue
+		}
+		p := pair{in: filepath.Join(f.inDir, n), name: n}
+		if needOut {
+			p.out = filepath.Join(f.outDir, n)
+		}
+		pairs = append(pairs, p)
+	}
+	return pairs, nil
+}
+
+// filePairs makes a pair of every file of -in-files.
+func (f *ioFlags) filePairs(needOut bool) ([]pair, error) {
+	var pairs []pair
 	for i, in := range f.inFiles {
 		p := pair{in: in}
 		switch {
@@ -147,35 +180,36 @@ func (f *ioFlags) plan(manifest bool) (pairs []pair, usage bool, err error) {
 		case needOut && f.outDir != "":
 			p.out = filepath.Join(f.outDir, filepath.Base(in))
 		case needOut:
-			return nil, true, errors.New("-in-files needs -out-files or -out-dir")
+			return nil, errors.New("-in-files needs -out-files or -out-dir")
 		}
 		pairs = append(pairs, p)
 	}
-	// the name of the ciphertext file: the output when sealing to files, the input otherwise
+	return pairs, nil
+}
+
+// nameAndCheck gives every pair the name of its ciphertext file (the output when sealing to files, the input otherwise) and refuses two pairs of the same name or the same output.
+func (f *ioFlags) nameAndCheck(pairs []pair) error {
 	seenName, seenOut := map[string]string{}, map[string]string{}
 	for i := range pairs {
 		p := &pairs[i]
 		if p.name == "" {
+			p.name = filepath.Base(p.in)
 			if f.sealing && p.out != "" {
 				p.name = filepath.Base(p.out)
-			} else if f.sealing {
-				p.name = filepath.Base(p.in)
-			} else {
-				p.name = filepath.Base(p.in)
 			}
 		}
 		if prev, dup := seenName[p.name]; dup {
-			return nil, true, fmt.Errorf("%s and %s have the same name %q, so the same context", prev, p.in, p.name)
+			return fmt.Errorf("%s and %s have the same name %q, so the same context", prev, p.in, p.name)
 		}
 		seenName[p.name] = p.in
 		if p.out != "" {
 			if prev, dup := seenOut[p.out]; dup {
-				return nil, true, fmt.Errorf("%s and %s would be written to the same place, %s", prev, p.in, p.out)
+				return fmt.Errorf("%s and %s would be written to the same place, %s", prev, p.in, p.out)
 			}
 			seenOut[p.out] = p.in
 		}
 	}
-	return pairs, false, nil
+	return nil
 }
 
 func (f *ioFlags) multi() bool { return f.inDir != "" || len(f.inFiles) > 0 }
@@ -210,173 +244,233 @@ func (f *ioFlags) checkSingle(fs *flag.FlagSet) error {
 
 // ---- encrypt ----
 
+// encrypt is one run of hsmgate encrypt: its flags and where its words go.
+type encrypt struct {
+	c               common
+	flags           ioFlags
+	raw             bool
+	mode            os.FileMode
+	manifest        bool
+	ns, name, field string
+	cl              *client.Client
+	stdin           io.Reader
+	stdout, stderr  io.Writer
+}
+
 // runEncrypt: hsmgate encrypt -transit-key K  [-in F -out F -context C | -in-dir D -out-dir O | -in-files a,b -out-files x,y]  -context-prefix P, or -k8s for a Secret manifest.
 func runEncrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("encrypt", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	var c common
-	c.add(fs)
-	var io_ ioFlags
-	io_.add(fs, true)
+	e := &encrypt{stdin: stdin, stdout: stdout, stderr: stderr}
+	e.c.add(fs)
+	e.flags.add(fs, true)
 	k8s := fs.String("k8s", "", "NAMESPACE/SECRET/FIELD for one value, NAMESPACE/SECRET for -in-dir and -in-files: sets the context (k8s/NAMESPACE/SECRET/FIELD) and prints a Kubernetes Secret manifest instead of ciphertext files")
-	raw := fs.Bool("raw", false, "keep a trailing newline of the input (by default one is removed)")
+	fs.BoolVar(&e.raw, "raw", false, "keep a trailing newline of the input (by default one is removed)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	usage := func(err error) int { say.Ln(stderr, "hsmgate encrypt:", err); return 2 }
-	if err := io_.checkSingle(fs); err != nil {
-		return usage(err)
+	if err := e.setup(fs, *k8s); err != nil {
+		return e.usage(err)
 	}
-	mode, err := io_.fileMode()
-	if err != nil {
-		return usage(err)
+	if !e.flags.multi() {
+		return e.one()
 	}
-	var ns, name, field string
-	manifest := *k8s != ""
-	if manifest {
-		p := strings.Split(*k8s, "/")
-		want := 2
-		if !io_.multi() {
-			want = 3
-		}
-		if len(p) != want {
-			return usage(fmt.Errorf("-k8s wants %s here", map[int]string{2: "NAMESPACE/SECRET (with -in-dir or -in-files)", 3: "NAMESPACE/SECRET/FIELD (for one value)"}[want]))
-		}
-		for _, x := range p {
-			if x == "" {
-				return usage(errors.New("-k8s has an empty part"))
-			}
-		}
-		if io_.context != "" || io_.prefix != "" {
-			return usage(errors.New("-k8s sets the context itself; do not give -context or -context-prefix as well"))
-		}
-		ns, name = p[0], p[1]
-		if want == 3 {
-			field = p[2]
-			io_.context = contextOf(ns, name, field)
-		} else {
-			io_.prefix = contextOf(ns, name, "")
-		}
-	}
-	cl, err := c.client()
-	if err != nil {
-		return usage(err)
-	}
-	seal := func(plain []byte, ctx string) (string, int, error) {
-		var ct string
-		var ver int
-		err := client.Retry(context.Background(), c.wait, func() (e error) {
-			ct, ver, e = cl.Encrypt(context.Background(), plain, ctx)
-			return
-		}, nil)
-		return ct, ver, err
-	}
+	return e.many()
+}
 
-	if !io_.multi() { // one value
-		plain, err := readValue(io_.in, stdin, stderr)
-		if err != nil {
-			say.Ln(stderr, "hsmgate encrypt:", err)
-			return 1
-		}
-		defer wipe(plain)
-		if !*raw {
-			plain = trimOneNewline(plain)
-		}
-		if len(plain) == 0 {
-			say.Ln(stderr, "hsmgate encrypt: the value is empty")
-			return 1
-		}
-		ct, ver, err := seal(plain, io_.context)
-		if err != nil {
-			say.Ln(stderr, "hsmgate encrypt:", client.Explain(err, c.key, io_.context))
-			return 1
-		}
-		text := ct + "\n"
-		if manifest {
-			text = fmt.Sprintf("apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\n  namespace: %s\ntype: Opaque\nstringData:\n  %s: %q\n", name, ns, field, ct)
-		}
-		if err := writeOut(io_.out, text, 0o644, stdout); err != nil {
-			say.Ln(stderr, "hsmgate encrypt:", err)
-			return 1
-		}
-		say.F(stderr, "sealed under version %d of key %q with context %q\n", ver, c.key, io_.context)
-		return 0
-	}
+func (e *encrypt) usage(err error) int {
+	say.Ln(e.stderr, "hsmgate encrypt:", err)
+	return 2
+}
 
-	// many values: all are sealed first; nothing is written or printed unless all were
-	if io_.prefix == "" {
-		return usage(errors.New("-in-dir and -in-files need -context-prefix (or -k8s NAMESPACE/SECRET)"))
+// setup reads the flags that depend on each other and opens the client; every error is one of usage.
+func (e *encrypt) setup(fs *flag.FlagSet, k8s string) error {
+	if err := e.flags.checkSingle(fs); err != nil {
+		return err
 	}
-	prefix := expandPrefix(io_.prefix)
-	pairs, isUsage, err := io_.plan(manifest)
+	mode, err := e.flags.fileMode()
 	if err != nil {
-		if isUsage {
-			return usage(err)
+		return err
+	}
+	e.mode = mode
+	e.manifest = k8s != ""
+	if e.manifest {
+		if err := e.parseK8s(k8s); err != nil {
+			return err
 		}
-		say.Ln(stderr, "hsmgate encrypt:", err)
+	}
+	e.cl, err = e.c.client()
+	return err
+}
+
+// parseK8s reads -k8s and sets the context of the value, or the prefix of the contexts.
+func (e *encrypt) parseK8s(spec string) error {
+	p := strings.Split(spec, "/")
+	want := 2
+	if !e.flags.multi() {
+		want = 3
+	}
+	if len(p) != want {
+		return fmt.Errorf("-k8s wants %s here", map[int]string{2: "NAMESPACE/SECRET (with -in-dir or -in-files)", 3: "NAMESPACE/SECRET/FIELD (for one value)"}[want])
+	}
+	for _, x := range p {
+		if x == "" {
+			return errors.New("-k8s has an empty part")
+		}
+	}
+	if e.flags.context != "" || e.flags.prefix != "" {
+		return errors.New("-k8s sets the context itself; do not give -context or -context-prefix as well")
+	}
+	e.ns, e.name = p[0], p[1]
+	if want == 3 {
+		e.field = p[2]
+		e.flags.context = contextOf(e.ns, e.name, e.field)
+	} else {
+		e.flags.prefix = contextOf(e.ns, e.name, "")
+	}
+	return nil
+}
+
+func (e *encrypt) seal(plain []byte, ctx string) (string, int, error) {
+	var ct string
+	var ver int
+	err := client.Retry(context.Background(), e.c.wait, func() (err error) {
+		ct, ver, err = e.cl.Encrypt(context.Background(), plain, ctx)
+		return
+	}, nil)
+	return ct, ver, err
+}
+
+// one seals the one value of -in.
+func (e *encrypt) one() int {
+	plain, err := readValue(e.flags.in, e.stdin, e.stderr)
+	if err != nil {
+		say.Ln(e.stderr, "hsmgate encrypt:", err)
 		return 1
 	}
-	type sealed struct {
-		pair
-		ct string
+	defer wipe(plain)
+	if !e.raw {
+		plain = trimOneNewline(plain)
 	}
-	var done []sealed
-	failed := false
-	for _, p := range pairs {
-		if manifest && !validField(p.name) {
-			say.F(stderr, "hsmgate encrypt: %s: %q is not a valid key of a Secret (letters, digits, - _ .)\n", p.in, p.name)
-			failed = true
-			continue
-		}
-		plain, err := readValue(p.in, nil, stderr)
-		if err != nil {
-			say.F(stderr, "hsmgate encrypt: %s: %v\n", p.name, err)
-			failed = true
-			continue
-		}
-		if !*raw {
-			plain = trimOneNewline(plain)
-		}
-		if len(plain) == 0 {
-			say.F(stderr, "hsmgate encrypt: %s: the file is empty\n", p.in)
-			failed = true
-			continue
-		}
-		ctx := prefix + p.name
-		ct, _, err := seal(plain, ctx)
-		wipe(plain)
-		if err != nil {
-			say.F(stderr, "hsmgate encrypt: %s: %s\n", p.name, client.Explain(err, c.key, ctx))
-			failed = true
-			continue
-		}
-		done = append(done, sealed{p, ct})
+	if len(plain) == 0 {
+		say.Ln(e.stderr, "hsmgate encrypt: the value is empty")
+		return 1
 	}
-	if failed {
+	ct, ver, err := e.seal(plain, e.flags.context)
+	if err != nil {
+		say.Ln(e.stderr, "hsmgate encrypt:", client.Explain(err, e.c.key, e.flags.context))
+		return 1
+	}
+	text := ct + "\n"
+	if e.manifest {
+		text = fmt.Sprintf("apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\n  namespace: %s\ntype: Opaque\nstringData:\n  %s: %q\n", e.name, e.ns, e.field, ct)
+	}
+	if err := writeOut(e.flags.out, text, 0o644, e.stdout); err != nil {
+		say.Ln(e.stderr, "hsmgate encrypt:", err)
+		return 1
+	}
+	say.F(e.stderr, "sealed under version %d of key %q with context %q\n", ver, e.c.key, e.flags.context)
+	return 0
+}
+
+// sealedFile is a pair whose value was sealed.
+type sealedFile struct {
+	pair
+	ct string
+}
+
+// many seals the values of -in-dir and -in-files: all are sealed first; nothing is written or printed unless all were.
+func (e *encrypt) many() int {
+	if e.flags.prefix == "" {
+		return e.usage(errors.New("-in-dir and -in-files need -context-prefix (or -k8s NAMESPACE/SECRET)"))
+	}
+	prefix := expandPrefix(e.flags.prefix)
+	pairs, isUsage, err := e.flags.plan(e.manifest)
+	if err != nil {
+		if isUsage {
+			return e.usage(err)
+		}
+		say.Ln(e.stderr, "hsmgate encrypt:", err)
+		return 1
+	}
+	done, ok := e.sealAll(pairs, prefix)
+	if !ok {
 		return 1
 	}
 	if len(done) == 0 {
-		say.Ln(stderr, "hsmgate encrypt: no files to seal")
+		say.Ln(e.stderr, "hsmgate encrypt: no files to seal")
 		return 1
 	}
-	if manifest {
-		sort.Slice(done, func(i, j int) bool { return done[i].name < done[j].name })
-		var b strings.Builder
-		fmt.Fprintf(&b, "apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\n  namespace: %s\ntype: Opaque\nstringData:\n", name, ns)
-		for _, d := range done {
-			fmt.Fprintf(&b, "  %s: %q\n", d.name, d.ct)
-		}
-		if err := writeOut(io_.out, b.String(), 0o644, stdout); err != nil {
-			say.Ln(stderr, "hsmgate encrypt:", err)
-			return 1
-		}
-		say.F(stderr, "sealed %d file(s) under key %q, contexts %s<field>\n", len(done), c.key, prefix)
-		return 0
+	if e.manifest {
+		return e.printManifest(done, prefix)
 	}
+	return e.writeFiles(done, prefix)
+}
+
+// sealAll seals every pair and says what went wrong with each; ok is false when any did.
+func (e *encrypt) sealAll(pairs []pair, prefix string) (done []sealedFile, ok bool) {
+	ok = true
+	for _, p := range pairs {
+		ct, good := e.sealPair(p, prefix)
+		if !good {
+			ok = false
+			continue
+		}
+		done = append(done, sealedFile{p, ct})
+	}
+	return done, ok
+}
+
+// sealPair seals the file of one pair.
+func (e *encrypt) sealPair(p pair, prefix string) (ct string, ok bool) {
+	if e.manifest && !validField(p.name) {
+		say.F(e.stderr, "hsmgate encrypt: %s: %q is not a valid key of a Secret (letters, digits, - _ .)\n", p.in, p.name)
+		return "", false
+	}
+	plain, err := readValue(p.in, nil, e.stderr)
+	if err != nil {
+		say.F(e.stderr, "hsmgate encrypt: %s: %v\n", p.name, err)
+		return "", false
+	}
+	if !e.raw {
+		plain = trimOneNewline(plain)
+	}
+	if len(plain) == 0 {
+		say.F(e.stderr, "hsmgate encrypt: %s: the file is empty\n", p.in)
+		return "", false
+	}
+	ctx := prefix + p.name
+	ct, _, err = e.seal(plain, ctx)
+	wipe(plain)
+	if err != nil {
+		say.F(e.stderr, "hsmgate encrypt: %s: %s\n", p.name, client.Explain(err, e.c.key, ctx))
+		return "", false
+	}
+	return ct, true
+}
+
+// printManifest writes one Secret that holds every ciphertext.
+func (e *encrypt) printManifest(done []sealedFile, prefix string) int {
+	sort.Slice(done, func(i, j int) bool { return done[i].name < done[j].name })
+	var b strings.Builder
+	fmt.Fprintf(&b, "apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\n  namespace: %s\ntype: Opaque\nstringData:\n", e.name, e.ns)
+	for _, d := range done {
+		fmt.Fprintf(&b, "  %s: %q\n", d.name, d.ct)
+	}
+	if err := writeOut(e.flags.out, b.String(), 0o644, e.stdout); err != nil {
+		say.Ln(e.stderr, "hsmgate encrypt:", err)
+		return 1
+	}
+	say.F(e.stderr, "sealed %d file(s) under key %q, contexts %s<field>\n", len(done), e.c.key, prefix)
+	return 0
+}
+
+// writeFiles writes a file of ciphertext for each value; when one cannot be written the others are removed.
+func (e *encrypt) writeFiles(done []sealedFile, prefix string) int {
 	var written []string
 	for _, d := range done {
 		if err := os.MkdirAll(filepath.Dir(d.out), 0o750); err == nil {
-			err = writeAtomic(d.out, []byte(d.ct+"\n"), mode)
+			err = writeAtomic(d.out, []byte(d.ct+"\n"), e.mode)
 			if err == nil {
 				written = append(written, d.out)
 				continue
@@ -385,10 +479,10 @@ func runEncrypt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		for _, w := range written {
 			_ = os.Remove(w) // clean-up on the error path; the first error is returned
 		}
-		say.F(stderr, "hsmgate encrypt: %s: cannot be written\n", d.out)
+		say.F(e.stderr, "hsmgate encrypt: %s: cannot be written\n", d.out)
 		return 1
 	}
-	say.F(stderr, "sealed %d file(s) under key %q, contexts %s<name of the ciphertext file>\n", len(done), c.key, prefix)
+	say.F(e.stderr, "sealed %d file(s) under key %q, contexts %s<name of the ciphertext file>\n", len(done), e.c.key, prefix)
 	return 0
 }
 
