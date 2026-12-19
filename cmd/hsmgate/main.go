@@ -57,44 +57,53 @@ func die(err error) {
 
 func main() {
 	server.Version = version // the Transit face tells it to a client with a verified certificate
-	if len(os.Args) >= 2 && (os.Args[1] == "encrypt" || os.Args[1] == "decrypt") {
-		run := runEncrypt
-		if os.Args[1] == "decrypt" {
-			run = runDecrypt
-		}
-		os.Exit(run(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
-	}
-	if len(os.Args) >= 2 && os.Args[1] == "ca" {
-		os.Exit(runCA(os.Args[2:], os.Stdout, os.Stderr))
-	}
-	if len(os.Args) >= 2 && os.Args[1] == "setup" {
-		os.Exit(runSetup(os.Args[2:], os.Stdout, os.Stderr))
-	}
-	if len(os.Args) >= 2 && os.Args[1] == "ping" {
-		os.Exit(runPing(os.Args[2:], os.Stderr))
-	}
-	if len(os.Args) >= 2 && os.Args[1] == "dev" {
-		if err := runDev(os.Args[2:]); err != nil {
-			if errors.Is(err, flag.ErrHelp) {
-				return
-			}
-			die(err)
-		}
-		return
-	}
-	if len(os.Args) == 2 && os.Args[1] == "version" {
-		fmt.Println("hsmgate", version)
-		return
-	}
-	if len(os.Args) >= 2 && (os.Args[1] == "help" || os.Args[1] == "-h" || os.Args[1] == "-help" || os.Args[1] == "--help") {
-		fmt.Println(usage)
-		return
+	if code, ok := command(os.Args); ok {
+		os.Exit(code)
 	}
 	if len(os.Args) < 2 || (os.Args[1] != "serve" && os.Args[1] != "check" && os.Args[1] != "unlock") {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
-	cmd := os.Args[1]
+	runService(os.Args[1], os.Args[2:])
+}
+
+// command runs the commands that are not serve, check or unlock and returns their exit code; ok is false for any other word.
+func command(args []string) (code int, ok bool) {
+	if len(args) < 2 {
+		return 0, false
+	}
+	rest := args[2:]
+	switch args[1] {
+	case "encrypt":
+		return runEncrypt(rest, os.Stdin, os.Stdout, os.Stderr), true
+	case "decrypt":
+		return runDecrypt(rest, os.Stdin, os.Stdout, os.Stderr), true
+	case "ca":
+		return runCA(rest, os.Stdout, os.Stderr), true
+	case "setup":
+		return runSetup(rest, os.Stdout, os.Stderr), true
+	case "ping":
+		return runPing(rest, os.Stderr), true
+	case "dev":
+		if err := runDev(rest); err != nil && !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(os.Stderr, "hsmgate:", err)
+			return 1, true
+		}
+		return 0, true
+	case "version":
+		if len(args) == 2 {
+			fmt.Println("hsmgate", version)
+			return 0, true
+		}
+	case "help", "-h", "-help", "--help":
+		fmt.Println(usage)
+		return 0, true
+	}
+	return 0, false
+}
+
+// runService runs serve, check or unlock: they all read the configuration.
+func runService(cmd string, args []string) {
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: hsmgate %s -config hsmgate.yaml%s\n\n%s\n\n", cmd, map[string]string{"unlock": " -token NAME [-pin-stdin]"}[cmd], commandHelp[cmd])
@@ -107,19 +116,19 @@ func main() {
 		fs.StringVar(&tokenName, "token", "", "the token to unlock (a name in tokens: of the configuration)")
 		fs.BoolVar(&pinStdin, "pin-stdin", false, "read the PIN from standard input instead of the terminal")
 	}
-	_ = fs.Parse(os.Args[2:]) // the flag set exits on a mistake (ExitOnError)
+	_ = fs.Parse(args) // the flag set exits on a mistake (ExitOnError)
 	cfg, err := config.Load(*path)
 	if err != nil {
 		die(err)
 	}
-	if os.Args[1] == "unlock" {
+	if cmd == "unlock" {
 		if err := unlock(cfg, tokenName, pinStdin); err != nil {
 			die(err)
 		}
 		return
 	}
 	newServer := server.New
-	if os.Args[1] == "check" {
+	if cmd == "check" {
 		newServer = server.NewCheck // a pin_file is not sent: a wrong PIN would cost a try of the card
 	}
 	s, err := newServer(cfg, nil)
@@ -127,7 +136,7 @@ func main() {
 		die(err)
 	}
 	warnAudiences(os.Stderr, cfg)
-	if os.Args[1] == "check" {
+	if cmd == "check" {
 		for _, line := range s.Describe() {
 			fmt.Println(line)
 		}
