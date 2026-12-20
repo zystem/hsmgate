@@ -83,6 +83,20 @@ class Junit(unittest.TestCase):
         self.assertEqual(cases[1].find("failure").get("message"), "the target failed")
 
 
+class GoEnv(unittest.TestCase):
+    def test_without_a_cache_the_caches_are_the_users(self):
+        env = fuzz.go_env(None)
+        self.assertEqual(env.get("GOCACHE"), __import__("os").environ.get("GOCACHE"))
+        self.assertNotIn("-modcacherw", env.get("GOFLAGS", ""))
+
+    def test_with_a_cache_both_caches_are_under_it(self):
+        cache = Path("/some/cache")
+        env = fuzz.go_env(cache)
+        self.assertEqual(env["GOCACHE"], "/some/cache/go-build")
+        self.assertEqual(env["GOMODCACHE"], "/some/cache/go-mod")
+        self.assertIn("-modcacherw", env["GOFLAGS"].split())
+
+
 class Corpus(unittest.TestCase):
     def test_an_empty_corpus_is_seeded_and_a_kept_one_is_not(self):
         with tempfile.TemporaryDirectory() as d:
