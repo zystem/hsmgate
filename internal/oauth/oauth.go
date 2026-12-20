@@ -111,66 +111,102 @@ func VerifyJWT(tok string, pub *rsa.PublicKey, now time.Time, exp Expect) (Claim
 	if len(parts) != 3 {
 		return Claims{}, ErrJWT
 	}
-	hdr, err := base64.RawURLEncoding.DecodeString(parts[0])
-	if err != nil {
+	alg, ok := jwtAlgorithm(parts[0], exp)
+	if !ok {
 		return Claims{}, ErrJWT
+	}
+	if !validSignature(alg, parts, pub) {
+		return Claims{}, ErrJWT
+	}
+	c, ok := jwtClaims(parts[1])
+	if !ok {
+		return Claims{}, ErrJWT
+	}
+	if err := checkLife(c, now); err != nil {
+		return Claims{}, err
+	}
+	if err := exp.judge(c); err != nil {
+		return c, err
+	}
+	return c, nil
+}
+
+// jwtAlgorithm reads the algorithm of the header of a token, and says whether it is one that is taken: never "none", never a symmetric algorithm.
+func jwtAlgorithm(header string, exp Expect) (string, bool) {
+	hdr, err := base64.RawURLEncoding.DecodeString(header)
+	if err != nil {
+		return "", false
 	}
 	var h struct {
 		Alg string `json:"alg"`
 	}
-	if json.Unmarshal(hdr, &h) != nil || (h.Alg != "RS256" && (h.Alg != "PS256" || !exp.PS256)) { // never "none", never a symmetric algorithm
-		return Claims{}, ErrJWT
+	if json.Unmarshal(hdr, &h) != nil || (h.Alg != "RS256" && (h.Alg != "PS256" || !exp.PS256)) {
+		return "", false
 	}
+	return h.Alg, true
+}
+
+// validSignature says whether the signature of the token (parts[2], over parts[0] and parts[1]) is good for the key.
+func validSignature(alg string, parts []string, pub *rsa.PublicKey) bool {
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
-		return Claims{}, ErrJWT
+		return false
 	}
 	sum := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	var bad error
-	if h.Alg == "PS256" {
-		bad = rsa.VerifyPSS(pub, crypto.SHA256, sum[:], sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
-	} else {
-		bad = rsa.VerifyPKCS1v15(pub, crypto.SHA256, sum[:], sig)
+	if alg == "PS256" {
+		return rsa.VerifyPSS(pub, crypto.SHA256, sum[:], sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}) == nil
 	}
-	if bad != nil {
-		return Claims{}, ErrJWT
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	return rsa.VerifyPKCS1v15(pub, crypto.SHA256, sum[:], sig) == nil
+}
+
+// jwtClaims reads the claims of the payload of a token.
+func jwtClaims(payload string) (Claims, bool) {
+	raw, err := base64.RawURLEncoding.DecodeString(payload)
 	if err != nil {
-		return Claims{}, ErrJWT
+		return Claims{}, false
 	}
 	var c Claims
 	if json.Unmarshal(raw, &c) != nil {
-		return Claims{}, ErrJWT
+		return Claims{}, false
 	}
+	return c, true
+}
+
+// checkLife checks the dates of a token: not ended (ErrExpired), not ahead of its time, issued no later than now, and living no longer than maxJWTLife.
+func checkLife(c Claims, now time.Time) error {
 	issued := c.Iat
 	if issued == 0 {
 		issued = c.Nbf
 	}
 	end, iat := time.Unix(c.Exp, 0), time.Unix(issued, 0)
 	if c.Exp == 0 || !now.Before(end.Add(skew)) {
-		return Claims{}, ErrExpired
+		return ErrExpired
 	}
 	if c.Nbf != 0 && time.Unix(c.Nbf, 0).After(now.Add(skew)) {
-		return Claims{}, ErrJWT
+		return ErrJWT
 	}
 	if iat.After(now.Add(skew)) || end.Sub(iat) > maxJWTLife || end.Before(iat) {
-		return Claims{}, ErrJWT
+		return ErrJWT
 	}
+	return nil
+}
+
+// judge checks the audience and the subject of the claims against what is asked.
+func (exp Expect) judge(c Claims) error {
 	if len(exp.Audiences) > 0 && !c.Aud.hasAny(exp.Audiences) {
-		return c, ErrAudience
+		return ErrAudience
 	}
 	switch exp.Sub {
 	case SubjectOptional:
 		if c.Sub != "" && c.Sub != c.Iss {
-			return c, ErrSubject
+			return ErrSubject
 		}
 	case SubjectIssuer:
 		if c.Sub == "" || c.Sub != c.Iss {
-			return c, ErrSubject
+			return ErrSubject
 		}
 	}
-	return c, nil
+	return nil
 }
 
 func (a Audience) hasAny(want []string) bool {
