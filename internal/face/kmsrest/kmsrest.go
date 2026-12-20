@@ -25,6 +25,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -229,18 +230,8 @@ func (f *Face) token(w http.ResponseWriter, r *http.Request, s *snap, rid string
 		_ = f.Audit.Write(ev) // the call is refused either way; the log counts a failed line itself
 		oauthError(w, status, code, desc)
 	}
-	if r.Method != http.MethodPost || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
-		refuse(400, "invalid_request", "the request must be a form", "bad_request")
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
-	if err := r.ParseForm(); err != nil {
-		refuse(400, "invalid_request", "the request cannot be read", "bad_request")
-		return
-	}
-	form := r.PostForm
-	if form.Get("grant_type") != "client_credentials" {
-		refuse(400, "unsupported_grant_type", "only client_credentials is supported", "unsupported")
+	form, ok := tokenForm(w, r, refuse)
+	if !ok {
 		return
 	}
 	l, why := f.begin(r, s)
@@ -251,17 +242,9 @@ func (f *Face) token(w http.ResponseWriter, r *http.Request, s *snap, rid string
 	id := form.Get("client_id")
 	assertion := form.Get("client_assertion")
 	if assertion != "" {
-		if form.Get("client_assertion_type") != assertionTy {
-			refuse(400, "invalid_request", "unsupported assertion type", "bad_request")
+		if id, ok = f.assertionIssuer(l, form, id, assertion, refuse); !ok {
 			return
 		}
-		iss, ok := oauth.PeekIssuer(assertion)
-		if !ok || (id != "" && id != iss) {
-			f.failed(l)
-			refuse(401, "invalid_client", "the credential is not valid", "bad_token")
-			return
-		}
-		id = iss
 	}
 	c, why := f.bind(l, s, id)
 	if why != "" {
@@ -269,36 +252,81 @@ func (f *Face) token(w http.ResponseWriter, r *http.Request, s *snap, rid string
 		refuse(401, "invalid_client", "the credential is not valid", why)
 		return
 	}
-	switch {
-	case assertion != "":
-		if c.Pub == nil {
-			f.failed(l)
-			refuse(401, "invalid_client", "the credential is not valid", "bad_token")
-			return
-		}
-		// RFC 7523 section 3: for the authentication of a client the subject is the client itself, and the audience is the token endpoint
-		if _, err := oauth.VerifyJWT(assertion, c.Pub, f.now(), oauth.Expect{Audiences: s.cfg.KMSRest.Audiences, Sub: oauth.SubjectIssuer, PS256: true}); err != nil {
-			f.failed(l)
-			refuse(401, "invalid_client", "the credential is not valid", jwtResult(err))
-			return
-		}
-	default:
+	if !f.proveCredential(l, s, form, assertion, c, refuse) {
+		return
+	}
+	ev.Client = c.Client
+	f.issueToken(w, &ev, rid, id, c)
+}
+
+// tokenForm reads the form of a request to the token endpoint; false means the call was refused.
+func tokenForm(w http.ResponseWriter, r *http.Request, refuse func(int, string, string, string)) (url.Values, bool) {
+	if r.Method != http.MethodPost || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+		refuse(400, "invalid_request", "the request must be a form", "bad_request")
+		return nil, false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := r.ParseForm(); err != nil {
+		refuse(400, "invalid_request", "the request cannot be read", "bad_request")
+		return nil, false
+	}
+	if r.PostForm.Get("grant_type") != "client_credentials" {
+		refuse(400, "unsupported_grant_type", "only client_credentials is supported", "unsupported")
+		return nil, false
+	}
+	return r.PostForm, true
+}
+
+// assertionIssuer reads whose assertion it is; false means the call was refused.
+func (f *Face) assertionIssuer(l login, form url.Values, id, assertion string, refuse func(int, string, string, string)) (string, bool) {
+	if form.Get("client_assertion_type") != assertionTy {
+		refuse(400, "invalid_request", "unsupported assertion type", "bad_request")
+		return "", false
+	}
+	iss, ok := oauth.PeekIssuer(assertion)
+	if !ok || (id != "" && id != iss) {
+		f.failed(l)
+		refuse(401, "invalid_client", "the credential is not valid", "bad_token")
+		return "", false
+	}
+	return iss, true
+}
+
+// proveCredential checks the assertion, or the secret when there is no assertion; false means the call was refused.
+func (f *Face) proveCredential(l login, s *snap, form url.Values, assertion string, c Cred, refuse func(int, string, string, string)) bool {
+	if assertion == "" {
 		sum := sha256.Sum256([]byte(form.Get("client_secret")))
 		// both parts are always computed: a client of a certificate (no secret) is answered after the same work as a client with one
 		if subtle.ConstantTimeCompare(sum[:], c.SecretSum[:])&subtle.ConstantTimeSelect(boolInt(c.HasSecret), 1, 0) != 1 {
 			f.failed(l)
 			refuse(401, "invalid_client", "the credential is not valid", "bad_secret")
-			return
+			return false
 		}
+		return true
 	}
-	ev.Client = c.Client
+	if c.Pub == nil {
+		f.failed(l)
+		refuse(401, "invalid_client", "the credential is not valid", "bad_token")
+		return false
+	}
+	// RFC 7523 section 3: for the authentication of a client the subject is the client itself, and the audience is the token endpoint
+	if _, err := oauth.VerifyJWT(assertion, c.Pub, f.now(), oauth.Expect{Audiences: s.cfg.KMSRest.Audiences, Sub: oauth.SubjectIssuer, PS256: true}); err != nil {
+		f.failed(l)
+		refuse(401, "invalid_client", "the credential is not valid", jwtResult(err))
+		return false
+	}
+	return true
+}
+
+// issueToken makes the access token, writes the line that says so, and answers.
+func (f *Face) issueToken(w http.ResponseWriter, ev *audit.Event, rid, id string, c Cred) {
 	if !f.Audit.Healthy() && f.Audit.Write(audit.Event{RequestID: rid, Face: face, Op: "audit-probe", Result: "probe"}) != nil {
 		oauthError(w, 503, "temporarily_unavailable", "audit log unavailable")
 		return
 	}
 	tok, exp := f.tokens.Issue(id, c.Stamp, f.now())
 	ev.Result = "ok"
-	if err := f.Audit.Write(ev); err != nil {
+	if err := f.Audit.Write(*ev); err != nil {
 		oauthError(w, 503, "temporarily_unavailable", "audit log unavailable")
 		return
 	}
@@ -448,42 +476,8 @@ func (f *Face) call(w http.ResponseWriter, r *http.Request, s *snap, rid string)
 		_ = f.Audit.Write(ev) // the call is refused either way; the log counts a failed line itself
 		writeError(w, status, code, msg)
 	}
-	l, why := f.begin(r, s)
-	switch why {
-	case "throttled_auth":
-		refuse(429, "Throttled", "too many refused tokens from this address", why)
-		return
-	case "":
-	default:
-		f.challenge(w, r)
-		refuse(401, "Unauthorized", "the client is not known to the service", why)
-		return
-	}
-	h := r.Header.Get("Authorization")
-	if len(h) < 8 || !strings.EqualFold(h[:7], "Bearer ") {
-		f.failed(l)
-		f.challenge(w, r)
-		refuse(401, "Unauthorized", "Request is missing a Bearer token.", "unauthenticated")
-		return
-	}
-	id, stamp, ok := f.tokens.Lookup(strings.TrimSpace(h[7:]), f.now())
+	cred, ok := f.callerOf(w, r, s, refuse)
 	if !ok {
-		f.failed(l)
-		f.challenge(w, r)
-		refuse(401, "Unauthorized", "The access token is not valid.", "bad_token")
-		return
-	}
-	if c, known := s.creds[id]; known && c.Stamp != stamp { // given for a credential that has been replaced since (a new secret or key, another client behind the id)
-		f.failed(l)
-		f.challenge(w, r)
-		refuse(401, "Unauthorized", "The access token is not valid.", "credential_changed")
-		return
-	}
-	cred, why := f.bind(l, s, id)
-	if why != "" {
-		f.failed(l)
-		f.challenge(w, r)
-		refuse(401, "Unauthorized", "The access token is not valid.", why)
 		return
 	}
 	ev.Client = cred.Client
@@ -528,6 +522,45 @@ func (f *Face) call(w http.ResponseWriter, r *http.Request, s *snap, rid string)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(out) // the client may have gone; nobody to tell
+}
+
+// callerOf finds the credential of the access token of a call; false means the call was refused (with a challenge where the client can try again).
+func (f *Face) callerOf(w http.ResponseWriter, r *http.Request, s *snap, refuse func(int, string, string, string)) (Cred, bool) {
+	l, why := f.begin(r, s)
+	switch why {
+	case "throttled_auth":
+		refuse(429, "Throttled", "too many refused tokens from this address", why)
+		return Cred{}, false
+	case "":
+	default:
+		f.challenge(w, r)
+		refuse(401, "Unauthorized", "the client is not known to the service", why)
+		return Cred{}, false
+	}
+	h := r.Header.Get("Authorization")
+	if len(h) < 8 || !strings.EqualFold(h[:7], "Bearer ") {
+		return f.unauthorized(w, r, l, refuse, "Request is missing a Bearer token.", "unauthenticated")
+	}
+	id, stamp, ok := f.tokens.Lookup(strings.TrimSpace(h[7:]), f.now())
+	if !ok {
+		return f.unauthorized(w, r, l, refuse, "The access token is not valid.", "bad_token")
+	}
+	if c, known := s.creds[id]; known && c.Stamp != stamp { // given for a credential that has been replaced since (a new secret or key, another client behind the id)
+		return f.unauthorized(w, r, l, refuse, "The access token is not valid.", "credential_changed")
+	}
+	cred, why := f.bind(l, s, id)
+	if why != "" {
+		return f.unauthorized(w, r, l, refuse, "The access token is not valid.", why)
+	}
+	return cred, true
+}
+
+// unauthorized counts a refused token, says how to get one, and refuses the call.
+func (f *Face) unauthorized(w http.ResponseWriter, r *http.Request, l login, refuse func(int, string, string, string), msg, result string) (Cred, bool) {
+	f.failed(l)
+	f.challenge(w, r)
+	refuse(401, "Unauthorized", msg, result)
+	return Cred{}, false
 }
 
 // ---- helpers ----
