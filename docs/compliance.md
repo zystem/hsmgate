@@ -76,7 +76,7 @@ Open: the badge itself (a project page on bestpractices.dev, created by the owne
 
 ### SLSA
 
-CI and releases run in GitHub Actions (`.github/workflows/`): `ci.yml` (tests, static analysis, SoftHSM, the SDK tests, build, image), `fuzz.yml` (weekly), `release.yml` (a tag `v*`), `scorecard.yml`. All actions are pinned by commit.
+CI and releases run in GitHub Actions (`.github/workflows/`): `ci.yml` (tests, static analysis, SoftHSM, the SDK tests, build, image), `fuzz-pr.yml` (a pull request) and `fuzz.yml` (weekly), `release.yml` (a tag `v*`), `scorecard.yml`, `dco.yml`. `dco.yml`, `scorecard.yml` and `fuzz-pr.yml` call the shared workflows of [zystem/ci](https://github.com/zystem/ci). All actions and shared workflows are pinned by commit.
 
 - **Build L1** (provenance exists) and **L2** (signed provenance made by the build service): a release is built by the workflow, never by hand. For the binary, the deploy archive and the image, `actions/attest-build-provenance` issues a signed attestation (verify with `gh attestation verify FILE -R zystem/hsmgate`), and every file and the image are signed with cosign (keyless, the identity of the workflow; `cosign verify-blob --bundle FILE.sigstore.json --certificate-identity-regexp 'https://github.com/zystem/hsmgate/.github/workflows/release.yml@.*' --certificate-oidc-issuer https://token.actions.githubusercontent.com FILE`). An SBOM in SPDX format is published with the release. **Not yet exercised by a real release**: the first tag after this change is the test.
 - **Build L3** is not claimed: the build job is not isolated from the workflow's other jobs by a separate reusable builder, and the tests that precede it run in the same workflow.

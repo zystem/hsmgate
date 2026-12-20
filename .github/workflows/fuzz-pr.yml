@@ -1,0 +1,18 @@
+name: fuzz
+
+# The short fuzz run of a pull request that changes Go code: every FuzzXxx of the module through the one entry point of the repository (python3 -I tools/fuzz.py ...,
+# see the top of tools/fuzz.py), 255 seconds in all, after the normal tests have replayed the saved corpus and crashes. The workflow is the one of zystem/ci, called by
+# commit hash. The long runs (weekly, monthly, with a corpus that is kept) are in fuzz.yml until the first run on Buildbot through the same script has passed.
+on:
+  pull_request:
+    paths: ["**.go", "go.mod", "go.sum", ".github/workflows/fuzz-pr.yml", "tools/fuzz.py"]
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    uses: zystem/ci/.github/workflows/fuzz-pr-go.yml@cb5dca8982178801a4f1a679f706a5150badbf60 # v0.1.1
+    with:
+      seconds: 255
+      cache: true
