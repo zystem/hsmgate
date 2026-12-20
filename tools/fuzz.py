@@ -39,7 +39,7 @@ SLACK = 900  # seconds a process may take beyond its fuzzing time (build, shutdo
 
 NAME = re.compile(r"^Fuzz[A-Za-z0-9_]*$")
 OK_LINE = re.compile(r"^ok\s+(\S+)\s")
-ELAPSED = re.compile(r"fuzz: elapsed: (\d+)s")
+ELAPSED = re.compile(r"fuzz: elapsed: (?:(\d+)h)?(?:(\d+)m)?(\d+)s")  # Go prints 59s, then 1m3s, then 1h2m3s
 EXECS = re.compile(r"execs: (\d+)")
 
 
@@ -71,7 +71,7 @@ def measure(text):
     for line in text.splitlines():
         m = ELAPSED.search(line)
         if m:
-            seconds = int(m.group(1))
+            seconds = int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + int(m.group(3))
             e = EXECS.search(line)
             execs = int(e.group(1)) if e else execs
     return seconds, execs

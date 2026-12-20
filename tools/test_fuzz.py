@@ -40,6 +40,12 @@ class Targets(unittest.TestCase):
 
 
 class Measure(unittest.TestCase):
+    def test_the_elapsed_time_after_the_first_minute_has_minutes_and_hours(self):
+        # Go prints "59s", then "1m3s" and "1m0s", then "1h2m3s": a pattern of seconds only measured 59 at most (found by the Buildbot session on 2026-12-20)
+        for text, secs in (("59s", 59), ("1m3s", 63), ("3m0s", 180), ("1h2m3s", 3723), ("1h0m0s", 3600)):
+            out = "fuzz: elapsed: %s, execs: 10 (1/sec), new interesting: 0 (total: 1)\n" % text
+            self.assertEqual(fuzz.measure(out), (secs, 10), text)
+
     def test_the_last_elapsed_line_is_the_measure(self):
         out = ("fuzz: elapsed: 0s, gathering baseline coverage: 0/2 completed\n"
                "fuzz: elapsed: 3s, execs: 1276512 (425390/sec), new interesting: 4 (total: 6)\n"
