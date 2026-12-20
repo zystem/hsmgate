@@ -53,68 +53,32 @@ func (v *Verifier) Verify(r *http.Request, body []byte) (string, error) {
 	if auth == "" {
 		return "", ErrMissing
 	}
-	if !strings.HasPrefix(auth, algorithm+" ") {
-		return "", fmt.Errorf("%w: not %s", ErrMalformed, algorithm)
+	cred, signed, sig, err := parseAuthorization(auth)
+	if err != nil {
+		return "", err
 	}
-	fields := map[string]string{}
-	for _, part := range strings.Split(strings.TrimPrefix(auth, algorithm+" "), ",") {
-		k, val, ok := strings.Cut(strings.TrimSpace(part), "=")
-		if !ok {
-			return "", ErrMalformed
-		}
-		fields[k] = val
+	akid, date, region, service, err := parseScope(cred)
+	if err != nil {
+		return "", err
 	}
-	cred, signed, sig := fields["Credential"], fields["SignedHeaders"], fields["Signature"]
-	if cred == "" || signed == "" || sig == "" {
-		return "", ErrMalformed
-	}
-	scope := strings.Split(cred, "/")
-	if len(scope) != 5 || scope[4] != terminator {
-		return "", ErrMalformed
-	}
-	akid, date, region, service := scope[0], scope[1], scope[2], scope[3]
 	if region != v.Region || service != v.Service {
 		return "", ErrScope
 	}
 	amzDate := r.Header.Get("X-Amz-Date")
-	t, err := time.Parse(dateLayout, amzDate)
-	if err != nil || len(date) != 8 || amzDate[:8] != date {
-		return "", fmt.Errorf("%w: X-Amz-Date", ErrMalformed)
-	}
-	now := time.Now()
-	if v.Now != nil {
-		now = v.Now()
-	}
-	skew := v.MaxSkew
-	if skew == 0 {
-		skew = 5 * time.Minute
-	}
-	if d := now.Sub(t); d > skew || d < -skew {
-		return "", ErrExpired
+	if err := v.checkTime(amzDate, date); err != nil {
+		return "", err
 	}
 	names := strings.Split(signed, ";")
-	have := map[string]bool{}
-	for _, n := range names {
-		have[n] = true
-	}
-	req := v.Require
-	if req == nil {
-		req = []string{"host", "x-amz-date", "x-amz-target"}
-	}
-	for _, n := range req {
-		if !have[n] {
-			return "", fmt.Errorf("%w: %s", ErrHeaders, n)
-		}
+	if err := v.checkSigned(names); err != nil {
+		return "", err
 	}
 	secret, ok := v.Secrets(akid)
 	if !ok {
 		return "", ErrUnknown
 	}
-	// The signature must cover the body: the hash of the body is what the canonical request holds. A header that claims another payload mode (UNSIGNED-PAYLOAD, STREAMING-...) would
-	// leave the body outside the signature, so a body could be exchanged under a valid Authorization: it is refused; a header with the real hash is accepted.
-	payload := hex.EncodeToString(sum(body))
-	if h := r.Header.Get("X-Amz-Content-Sha256"); h != "" && !strings.EqualFold(h, payload) {
-		return "", ErrPayload
+	payload, err := payloadHash(r, body)
+	if err != nil {
+		return "", err
 	}
 	canon, err := canonicalRequest(r, names, payload)
 	if err != nil {
@@ -126,6 +90,83 @@ func (v *Verifier) Verify(r *http.Request, body []byte) (string, error) {
 		return "", ErrSignature
 	}
 	return akid, nil
+}
+
+// parseAuthorization reads the Authorization header: the credential, the signed headers and the signature, all three present.
+func parseAuthorization(auth string) (cred, signed, sig string, err error) {
+	if !strings.HasPrefix(auth, algorithm+" ") {
+		return "", "", "", fmt.Errorf("%w: not %s", ErrMalformed, algorithm)
+	}
+	fields := map[string]string{}
+	for _, part := range strings.Split(strings.TrimPrefix(auth, algorithm+" "), ",") {
+		k, val, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			return "", "", "", ErrMalformed
+		}
+		fields[k] = val
+	}
+	cred, signed, sig = fields["Credential"], fields["SignedHeaders"], fields["Signature"]
+	if cred == "" || signed == "" || sig == "" {
+		return "", "", "", ErrMalformed
+	}
+	return cred, signed, sig, nil
+}
+
+// parseScope splits the credential: access key id / date / region / service / aws4_request.
+func parseScope(cred string) (akid, date, region, service string, err error) {
+	scope := strings.Split(cred, "/")
+	if len(scope) != 5 || scope[4] != terminator {
+		return "", "", "", "", ErrMalformed
+	}
+	return scope[0], scope[1], scope[2], scope[3], nil
+}
+
+// checkTime checks that X-Amz-Date is a date, is the date of the credential scope, and is within MaxSkew of now.
+func (v *Verifier) checkTime(amzDate, date string) error {
+	t, err := time.Parse(dateLayout, amzDate)
+	if err != nil || len(date) != 8 || amzDate[:8] != date {
+		return fmt.Errorf("%w: X-Amz-Date", ErrMalformed)
+	}
+	now := time.Now()
+	if v.Now != nil {
+		now = v.Now()
+	}
+	skew := v.MaxSkew
+	if skew == 0 {
+		skew = 5 * time.Minute
+	}
+	if d := now.Sub(t); d > skew || d < -skew {
+		return ErrExpired
+	}
+	return nil
+}
+
+// checkSigned checks that the headers that must be signed are among the signed ones.
+func (v *Verifier) checkSigned(names []string) error {
+	have := map[string]bool{}
+	for _, n := range names {
+		have[n] = true
+	}
+	req := v.Require
+	if req == nil {
+		req = []string{"host", "x-amz-date", "x-amz-target"}
+	}
+	for _, n := range req {
+		if !have[n] {
+			return fmt.Errorf("%w: %s", ErrHeaders, n)
+		}
+	}
+	return nil
+}
+
+// payloadHash is the hash of the body, which the canonical request holds: the signature must cover the body. A header that claims another payload mode (UNSIGNED-PAYLOAD,
+// STREAMING-...) would leave the body outside the signature, so a body could be exchanged under a valid Authorization: it is refused; a header with the real hash is accepted.
+func payloadHash(r *http.Request, body []byte) (string, error) {
+	payload := hex.EncodeToString(sum(body))
+	if h := r.Header.Get("X-Amz-Content-Sha256"); h != "" && !strings.EqualFold(h, payload) {
+		return "", ErrPayload
+	}
+	return payload, nil
 }
 
 func canonicalRequest(r *http.Request, names []string, payload string) (string, error) {
