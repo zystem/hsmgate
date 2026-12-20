@@ -80,28 +80,37 @@ func New(c Config) (*Client, error) {
 			return nil, fmt.Errorf("plain http is for a loopback address only; %q needs https and a client certificate", u.Hostname())
 		}
 	} else {
-		tc := &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{"http/1.1"}} // the service requires ALPN
-		if c.CAFile != "" {
-			pem, err := os.ReadFile(c.CAFile)
-			if err != nil {
-				return nil, fmt.Errorf("the CA file: %w", err)
-			}
-			pool := x509.NewCertPool()
-			if !pool.AppendCertsFromPEM(pem) {
-				return nil, fmt.Errorf("the CA file %s holds no certificate", c.CAFile)
-			}
-			tc.RootCAs = pool
-		}
-		if c.CertFile != "" || c.KeyFile != "" {
-			cert, err := tls.LoadX509KeyPair(c.CertFile, c.KeyFile)
-			if err != nil {
-				return nil, fmt.Errorf("the client certificate: %w", err)
-			}
-			tc.Certificates = []tls.Certificate{cert}
+		tc, err := tlsConfig(c)
+		if err != nil {
+			return nil, err
 		}
 		tr.TLSClientConfig = tc
 	}
 	return &Client{cfg: c, base: strings.TrimRight(c.Addr, "/") + "/v1/" + c.Mount + "/", http: &http.Client{Transport: tr, Timeout: c.Timeout}}, nil
+}
+
+// tlsConfig is TLS 1.3 with the CA and the client certificate of the configuration, when they are given.
+func tlsConfig(c Config) (*tls.Config, error) {
+	tc := &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{"http/1.1"}} // the service requires ALPN
+	if c.CAFile != "" {
+		pem, err := os.ReadFile(c.CAFile)
+		if err != nil {
+			return nil, fmt.Errorf("the CA file: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("the CA file %s holds no certificate", c.CAFile)
+		}
+		tc.RootCAs = pool
+	}
+	if c.CertFile != "" || c.KeyFile != "" {
+		cert, err := tls.LoadX509KeyPair(c.CertFile, c.KeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("the client certificate: %w", err)
+		}
+		tc.Certificates = []tls.Certificate{cert}
+	}
+	return tc, nil
 }
 
 func isLoopback(h string) bool {

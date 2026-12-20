@@ -176,54 +176,70 @@ func WrapSuite(tag string, masterPoint, plain, aad []byte) (string, error) {
 	return tag + "." + fp + "." + hex.EncodeToString(ephPoint) + "." + hex.EncodeToString(body), nil
 }
 
-// Unwrap opens a wrapped text of any suite. The point is checked to be on the curve before the token is asked.
-func Unwrap(masterPoint []byte, d Deriver, wrapped string, aad []byte) ([]byte, error) {
-	parts := strings.Split(wrapped, ".")
+// wrapped is a wrapped text taken apart and checked, before the token is asked.
+type wrapped struct {
+	tag, fp string
+	st      suite
+	eph, ct []byte // the ephemeral point and the sealed body
+}
+
+// parseWrapped takes a wrapped text apart: the suite is known (and allowed), the key is the one it was made for, the point is on the curve and the body can hold a nonce and a tag.
+func parseWrapped(masterPoint []byte, text string) (wrapped, error) {
+	parts := strings.Split(text, ".")
 	if len(parts) != 4 {
-		return nil, ErrDamaged
+		return wrapped{}, ErrDamaged
 	}
 	tag := parts[0]
 	st, ok := suites[tag]
 	if !ok {
-		return nil, ErrDamaged
+		return wrapped{}, ErrDamaged
 	}
 	if !st.approved && fips140.Enabled() {
-		return nil, ErrSuiteRefused
+		return wrapped{}, ErrSuiteRefused
 	}
 	fp := Fingerprint(masterPoint)
 	if parts[1] != fp {
-		return nil, ErrWrongKey
+		return wrapped{}, ErrWrongKey
 	}
 	eph, err := hex.DecodeString(parts[2])
 	if err != nil || len(eph) != pointLen {
-		return nil, ErrDamaged
+		return wrapped{}, ErrDamaged
 	}
 	if _, err := ecdh.P256().NewPublicKey(eph); err != nil { // not on the curve
-		return nil, ErrDamaged
+		return wrapped{}, ErrDamaged
 	}
 	body, err := hex.DecodeString(parts[3])
 	if err != nil || len(body) < st.nonce+tagLen {
-		return nil, ErrDamaged
+		return wrapped{}, ErrDamaged
 	}
-	z, err := d.Derive(eph)
+	return wrapped{tag: tag, fp: fp, st: st, eph: eph, ct: body}, nil
+}
+
+// Unwrap opens a wrapped text of any suite. The point is checked to be on the curve before the token is asked.
+func Unwrap(masterPoint []byte, d Deriver, text string, aad []byte) ([]byte, error) {
+	w, err := parseWrapped(masterPoint, text)
+	if err != nil {
+		return nil, err
+	}
+	z, err := d.Derive(w.eph)
 	if err != nil {
 		return nil, err
 	}
 	defer wipe(z) // as in WrapSuite
-	k, err := deriveKey(st, tag, z, fp, eph)
+	k, err := deriveKey(w.st, w.tag, z, w.fp, w.eph)
 	if err != nil {
 		return nil, err
 	}
 	defer wipe(k)
-	a, err := st.aead(k)
+	a, err := w.st.aead(k)
 	if err != nil {
 		return nil, err
 	}
 	var plain []byte
-	if st.own {
-		plain, err = a.Open(nil, nil, body, aad)
+	if w.st.own {
+		plain, err = a.Open(nil, nil, w.ct, aad)
 	} else {
-		plain, err = a.Open(nil, body[:st.nonce], body[st.nonce:], aad)
+		plain, err = a.Open(nil, w.ct[:w.st.nonce], w.ct[w.st.nonce:], aad)
 	}
 	if err != nil {
 		return nil, ErrDamaged

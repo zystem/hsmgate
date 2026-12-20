@@ -330,26 +330,9 @@ func (p *core) ensureSession() error {
 	if p.closed {
 		return fmt.Errorf("%w: the token was retired by a reload or a shutdown", ErrUnavailable)
 	}
-	slots, err := p.m.GetSlotList(true)
+	found, err := p.matchingSlots()
 	if err != nil {
-		p.note(err)
-		return unavailable(err)
-	}
-	var found []tokenSlot
-	for _, s := range slots {
-		info, err := p.m.GetTokenInfo(s)
-		if err != nil {
-			p.note(err)
-			continue
-		}
-		label, serial := strings.TrimSpace(info.Label), strings.TrimSpace(info.SerialNumber)
-		if (p.cfg.TokenSerial != "" && serial == p.cfg.TokenSerial) || (p.cfg.TokenSerial == "" && labelMatches(p.cfg.TokenLabel, label)) {
-			found = append(found, tokenSlot{s, label})
-		}
-	}
-	if len(found) == 0 {
-		p.absent = true
-		return fmt.Errorf("%w: no matching token in the reader", ErrUnavailable)
+		return err
 	}
 	found = narrow(found, p.cfg.TokenLabel)
 	p.slot, p.ambiguous = found[0].slot, len(found) > 1
@@ -370,6 +353,32 @@ func (p *core) ensureSession() error {
 		return p.tryWaiting()
 	}
 	return nil
+}
+
+// matchingSlots are the slots whose token is the one of the configuration (by serial number, else by label); none is an error that says the token is absent.
+func (p *core) matchingSlots() ([]tokenSlot, error) {
+	slots, err := p.m.GetSlotList(true)
+	if err != nil {
+		p.note(err)
+		return nil, unavailable(err)
+	}
+	var found []tokenSlot
+	for _, s := range slots {
+		info, err := p.m.GetTokenInfo(s)
+		if err != nil {
+			p.note(err)
+			continue
+		}
+		label, serial := strings.TrimSpace(info.Label), strings.TrimSpace(info.SerialNumber)
+		if (p.cfg.TokenSerial != "" && serial == p.cfg.TokenSerial) || (p.cfg.TokenSerial == "" && labelMatches(p.cfg.TokenLabel, label)) {
+			found = append(found, tokenSlot{s, label})
+		}
+	}
+	if len(found) == 0 {
+		p.absent = true
+		return nil, fmt.Errorf("%w: no matching token in the reader", ErrUnavailable)
+	}
+	return found, nil
 }
 
 type tokenSlot struct {

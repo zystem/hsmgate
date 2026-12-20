@@ -163,33 +163,15 @@ func (a *File) Reopen() error {
 func (a *File) Write(p []byte) (int, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.f == nil {
-		if err := a.open(); err != nil {
-			return 0, err
-		}
-	}
-	if a.maxBytes > 0 && a.size > 0 && a.size+int64(len(p)) > a.maxBytes {
-		if err := a.rotate(); err != nil {
-			if a.f == nil {
-				return 0, err
-			}
-			if a.Warn != nil && time.Since(a.lastWarn) > time.Minute {
-				a.lastWarn = time.Now()
-				a.Warn(err)
-			}
-		}
+	if err := a.makeRoom(len(p)); err != nil {
+		return 0, err
 	}
 	// before the line is written: it is not answered for while the name of the file it goes to may be lost
 	if err := a.dirBarrier(); err != nil {
 		return 0, err
 	}
-	if a.midLine { // end the unfinished line first, so that this one can be read
-		n, err := a.writeBytes([]byte{'\n'})
-		a.size += int64(n)
-		if err != nil {
-			return 0, err
-		}
-		a.midLine = false
+	if err := a.endLine(); err != nil {
+		return 0, err
 	}
 	n, err := a.writeBytes(p)
 	a.size += int64(n)
@@ -200,6 +182,42 @@ func (a *File) Write(p []byte) (int, error) {
 		err = a.fsync() // an error here is an error of the write: the caller does not answer (the audit is written before the answer)
 	}
 	return n, err
+}
+
+// makeRoom opens the file if it is not open and rotates it when a line of n bytes would pass the size limit. A failed rename leaves the file in use (a warning, at most
+// one a minute); a rotation that left no file open is an error.
+func (a *File) makeRoom(n int) error {
+	if a.f == nil {
+		if err := a.open(); err != nil {
+			return err
+		}
+	}
+	if a.maxBytes > 0 && a.size > 0 && a.size+int64(n) > a.maxBytes {
+		if err := a.rotate(); err != nil {
+			if a.f == nil {
+				return err
+			}
+			if a.Warn != nil && time.Since(a.lastWarn) > time.Minute {
+				a.lastWarn = time.Now()
+				a.Warn(err)
+			}
+		}
+	}
+	return nil
+}
+
+// endLine ends an unfinished line first, so that the next one can be read.
+func (a *File) endLine() error {
+	if !a.midLine {
+		return nil
+	}
+	n, err := a.writeBytes([]byte{'\n'})
+	a.size += int64(n)
+	if err != nil {
+		return err
+	}
+	a.midLine = false
+	return nil
 }
 
 func (a *File) writeBytes(p []byte) (int, error) {
