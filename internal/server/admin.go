@@ -160,46 +160,66 @@ func jsonStringBytes(raw []byte) ([]byte, error) {
 			out = append(out, c)
 			continue
 		}
-		if i++; i >= len(in) {
-			return out, errors.New("bad escape")
-		}
-		switch in[i] {
-		case '"', '\\', '/':
-			out = append(out, in[i])
-		case 'b':
-			out = append(out, '\b')
-		case 'f':
-			out = append(out, '\f')
-		case 'n':
-			out = append(out, '\n')
-		case 'r':
-			out = append(out, '\r')
-		case 't':
-			out = append(out, '\t')
-		case 'u':
-			r, ok := hex4(in, i+1)
-			if !ok {
-				return out, errors.New("bad escape")
-			}
-			i += 4
-			if utf16.IsSurrogate(r) { // a pair: \uD83D\uDE00
-				if i+6 < len(in) && in[i+1] == '\\' && in[i+2] == 'u' {
-					if r2, ok := hex4(in, i+3); ok {
-						if dec := utf16.DecodeRune(r, r2); dec != utf8.RuneError {
-							out = utf8.AppendRune(out, dec)
-							i += 6
-							break
-						}
-					}
-				}
-				r = utf8.RuneError
-			}
-			out = utf8.AppendRune(out, r)
-		default:
-			return out, errors.New("bad escape")
+		var err error
+		if out, i, err = unescape(in, i+1, out); err != nil {
+			return out, err
 		}
 	}
 	return out, nil
+}
+
+// unescape adds to out the character of the escape whose letter is at in[i] (the backslash is before it), and gives the index of the last byte of the escape.
+func unescape(in []byte, i int, out []byte) ([]byte, int, error) {
+	if i >= len(in) {
+		return out, i, errors.New("bad escape")
+	}
+	if c, ok := simpleEscape(in[i]); ok {
+		return append(out, c), i, nil
+	}
+	if in[i] != 'u' {
+		return out, i, errors.New("bad escape")
+	}
+	r, ok := hex4(in, i+1)
+	if !ok {
+		return out, i, errors.New("bad escape")
+	}
+	i += 4
+	if utf16.IsSurrogate(r) {
+		r, i = surrogatePair(in, i, r)
+	}
+	return utf8.AppendRune(out, r), i, nil
+}
+
+// simpleEscape is the byte of an escape of one letter (\" \\ \/ \b \f \n \r \t).
+func simpleEscape(c byte) (byte, bool) {
+	switch c {
+	case '"', '\\', '/':
+		return c, true
+	case 'b':
+		return '\b', true
+	case 'f':
+		return '\f', true
+	case 'n':
+		return '\n', true
+	case 'r':
+		return '\r', true
+	case 't':
+		return '\t', true
+	}
+	return 0, false
+}
+
+// surrogatePair: r is a surrogate whose last digit is at in[i]; when a second \uXXXX follows and the two make a character, it is that character and the index of the end of the
+// second; otherwise it is the replacement character, and i is not moved.
+func surrogatePair(in []byte, i int, r rune) (rune, int) {
+	if i+6 < len(in) && in[i+1] == '\\' && in[i+2] == 'u' {
+		if r2, ok := hex4(in, i+3); ok {
+			if dec := utf16.DecodeRune(r, r2); dec != utf8.RuneError {
+				return dec, i + 6
+			}
+		}
+	}
+	return utf8.RuneError, i
 }
 
 func hex4(b []byte, at int) (rune, bool) {
