@@ -346,32 +346,8 @@ func (f *Face) call(w http.ResponseWriter, r *http.Request, s *snap, rid string)
 		refuse(cUnimpl, "unknown method", "unsupported")
 		return
 	}
-	l, why := f.begin(r, s)
-	switch why {
-	case "throttled_auth":
-		refuse(cExhausted, "too many refused tokens from this address", why)
-		return
-	case "":
-	default:
-		refuse(cUnauth, "the client is not known to the service", why)
-		return
-	}
-	tok, ok := bearer(r)
+	cred, ok := f.callerOf(r, s, refuse)
 	if !ok {
-		f.failed(l)
-		refuse(cUnauth, "no access token", "unauthenticated")
-		return
-	}
-	issuer, why := f.issuerOf(tok, s)
-	if why != "" {
-		f.failed(l)
-		refuse(cUnauth, "the access token is not valid", why)
-		return
-	}
-	cred, why := f.bind(l, r, s, issuer)
-	if why != "" {
-		f.failed(l)
-		refuse(cUnauth, "the access token is not valid", why)
 		return
 	}
 	ev.Client = cred.Client
@@ -381,13 +357,8 @@ func (f *Face) call(w http.ResponseWriter, r *http.Request, s *snap, rid string)
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 	defer kmsops.Wipe(body) // the request may hold a plaintext; a buffer that ReadAll grew on the way is not in reach
-	if err != nil || len(body) < 5 || body[0] != 0 || int(binary.BigEndian.Uint32(body[1:5])) != len(body)-5 {
-		refuse(cInvalid, "the request is not a single uncompressed message", "bad_request")
-		return
-	}
-	req, ok := parse(body[5:])
+	req, ok := messageOf(body, err, refuse)
 	if !ok {
-		refuse(cInvalid, "the request cannot be read", "bad_request")
 		return
 	}
 	if !f.Audit.Healthy() && f.Audit.Write(audit.Event{RequestID: rid, Face: face, Op: "audit-probe", Result: "probe"}) != nil {
@@ -407,6 +378,53 @@ func (f *Face) call(w http.ResponseWriter, r *http.Request, s *snap, rid string)
 	}
 	grpcReply(w, out)
 	kmsops.Wipe(out) // the message of the reply (a decrypted plaintext is in it)
+}
+
+// callerOf finds the credential of the access token of a call; false means the call was refused.
+func (f *Face) callerOf(r *http.Request, s *snap, refuse func(int, string, string)) (Cred, bool) {
+	l, why := f.begin(r, s)
+	switch why {
+	case "throttled_auth":
+		refuse(cExhausted, "too many refused tokens from this address", why)
+		return Cred{}, false
+	case "":
+	default:
+		refuse(cUnauth, "the client is not known to the service", why)
+		return Cred{}, false
+	}
+	tok, ok := bearer(r)
+	if !ok {
+		f.failed(l)
+		refuse(cUnauth, "no access token", "unauthenticated")
+		return Cred{}, false
+	}
+	issuer, why := f.issuerOf(tok, s)
+	if why != "" {
+		f.failed(l)
+		refuse(cUnauth, "the access token is not valid", why)
+		return Cred{}, false
+	}
+	cred, why := f.bind(l, r, s, issuer)
+	if why != "" {
+		f.failed(l)
+		refuse(cUnauth, "the access token is not valid", why)
+		return Cred{}, false
+	}
+	return cred, true
+}
+
+// messageOf reads the one message of a gRPC request (a flag byte, a length, the message); false means the call was refused.
+func messageOf(body []byte, err error, refuse func(int, string, string)) (*reader, bool) {
+	if err != nil || len(body) < 5 || body[0] != 0 || int(binary.BigEndian.Uint32(body[1:5])) != len(body)-5 {
+		refuse(cInvalid, "the request is not a single uncompressed message", "bad_request")
+		return nil, false
+	}
+	req, ok := parse(body[5:])
+	if !ok {
+		refuse(cInvalid, "the request cannot be read", "bad_request")
+		return nil, false
+	}
+	return req, true
 }
 
 // issuerOf gives the issuer of a bearer: an access token this service gave, or a JWT signed by the service account itself (the client libraries use the latter when the call is made

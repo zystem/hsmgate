@@ -670,22 +670,7 @@ func (c *call) mac(op string, req cryptoReq) {
 		return
 	}
 	alg := macAlgorithm(key)
-	if req.MacAlgorithm != alg { // the key makes one HMAC: the one its mac_hash says
-		c.badAlgorithm("MacAlgorithm", req.MacAlgorithm)
-		return
-	}
-	if len(req.Message) == 0 || len(req.Message) > maxMacMessage {
-		c.refuse(400, "ValidationException", "Message must be 1 to "+itoa(maxMacMessage)+" bytes", "bad_request", false)
-		return
-	}
-	if !generate && (len(req.Mac) == 0 || len(req.Mac) > 64) {
-		c.refuse(400, "ValidationException", "Mac must be 1 to 64 bytes", "bad_request", false)
-		return
-	}
-	sum := sha256.Sum256(req.Message)
-	c.messageMark("msg", sum[:])
-	if req.DryRun {
-		c.refuse(400, "DryRunOperationException", "the request would have succeeded, but the DryRun option is set", "dry_run", false)
+	if !c.macChecks(req, alg, generate) {
 		return
 	}
 	if generate {
@@ -697,6 +682,34 @@ func (c *call) mac(op string, req cryptoReq) {
 		c.succeed(map[string]any{"Mac": b64(kmsops.HMAC(key, k, req.Message)), "MacAlgorithm": alg, "KeyId": c.f.arnFor(req.KeyID, name)})
 		return
 	}
+	c.macVerify(req, name, ver, pinned, key, alg)
+}
+
+// macChecks refuses a request of GenerateMac or VerifyMac that is not well formed, and one that only asks to be tried (DryRun); false means the call was answered.
+func (c *call) macChecks(req cryptoReq, alg string, generate bool) bool {
+	if req.MacAlgorithm != alg { // the key makes one HMAC: the one its mac_hash says
+		c.badAlgorithm("MacAlgorithm", req.MacAlgorithm)
+		return false
+	}
+	if len(req.Message) == 0 || len(req.Message) > maxMacMessage {
+		c.refuse(400, "ValidationException", "Message must be 1 to "+itoa(maxMacMessage)+" bytes", "bad_request", false)
+		return false
+	}
+	if !generate && (len(req.Mac) == 0 || len(req.Mac) > 64) {
+		c.refuse(400, "ValidationException", "Mac must be 1 to 64 bytes", "bad_request", false)
+		return false
+	}
+	sum := sha256.Sum256(req.Message)
+	c.messageMark("msg", sum[:])
+	if req.DryRun {
+		c.refuse(400, "DryRunOperationException", "the request would have succeeded, but the DryRun option is set", "dry_run", false)
+		return false
+	}
+	return true
+}
+
+// macVerify checks a MAC against the version asked for, or against the latest and then the earlier ones when none was.
+func (c *call) macVerify(req cryptoReq, name string, ver, pinned int, key config.Key, alg string) {
 	versions := []int{ver}
 	if pinned == 0 {
 		versions = versions[:0]
