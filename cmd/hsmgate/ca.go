@@ -344,43 +344,60 @@ func serverRequest(cfg *config.Config, cn, dns, ips string, days int, stdout io.
 	return req, nil
 }
 
-func caIssue(stdout, stderr io.Writer, fail func(error) int, sub string, cfg *config.Config, cfgDir, dir, out, cn, dns, ips, uri string, days int, owner, cfgPath, tokName string, pinStdin bool, now time.Time) int {
-	var req ca.Request
-	var certPath, keyPath, caPath string
-	if sub == "server" {
-		r, err := serverRequest(cfg, cn, dns, ips, days, stdout)
-		if err != nil {
-			say.Ln(stderr, "hsmgate:", err)
-			return 2
-		}
-		req = r
-		switch {
-		case out != "":
-			certPath, keyPath, caPath = filepath.Join(out, "server.pem"), filepath.Join(out, "server.key"), filepath.Join(out, "ca.pem")
-		case cfg != nil && cfg.TLS.Cert != "" && cfg.TLS.Key != "":
-			certPath, keyPath, caPath = cfg.TLS.Cert, cfg.TLS.Key, cfg.TLS.ClientCA
-		default:
-			say.Ln(stderr, "hsmgate: -out DIR is required (or -config, whose tls: says where the files go)")
-			return 2
-		}
-	} else {
-		req = ca.Request{Kind: ca.Client, CN: cn, URIs: splitList(uri), Days: days}
-		if cn == "" || !safeName.MatchString(cn) {
-			if cn == "" {
-				return fail(errors.New("a client needs -cn NAME (it names its files)"))
-			}
-			return fail(fmt.Errorf("-cn %q: use letters, digits, dot, dash and underscore for a client name (it names its files)", cn))
-		}
-		if out == "" && cfg != nil {
-			out = filepath.Join(cfgDir, "clients")
-		}
-		if out == "" {
-			say.Ln(stderr, "hsmgate: -out DIR is required (or -config: the files go to clients/ next to it)")
-			return 2
-		}
-		certPath, keyPath, caPath = filepath.Join(out, cn+".pem"), filepath.Join(out, cn+".key"), filepath.Join(out, "ca.pem")
+// issuePlan is what `hsmgate ca server|client` will make and where it will write it.
+type issuePlan struct {
+	req                       ca.Request
+	certPath, keyPath, caPath string
+}
+
+// serverPlan plans a server certificate; the code is not 0 when the command must stop with it.
+func serverPlan(stdout, stderr io.Writer, cfg *config.Config, cn, dns, ips string, days int, out string) (issuePlan, int) {
+	req, err := serverRequest(cfg, cn, dns, ips, days, stdout)
+	if err != nil {
+		say.Ln(stderr, "hsmgate:", err)
+		return issuePlan{}, 2
 	}
-	if err := notThere(certPath, keyPath); err != nil {
+	switch {
+	case out != "":
+		return issuePlan{req, filepath.Join(out, "server.pem"), filepath.Join(out, "server.key"), filepath.Join(out, "ca.pem")}, 0
+	case cfg != nil && cfg.TLS.Cert != "" && cfg.TLS.Key != "":
+		return issuePlan{req, cfg.TLS.Cert, cfg.TLS.Key, cfg.TLS.ClientCA}, 0
+	}
+	say.Ln(stderr, "hsmgate: -out DIR is required (or -config, whose tls: says where the files go)")
+	return issuePlan{}, 2
+}
+
+// clientPlan plans a client certificate; the code is not 0 when the command must stop with it.
+func clientPlan(stderr io.Writer, fail func(error) int, cfg *config.Config, cfgDir, cn, uri string, days int, out string) (issuePlan, int) {
+	req := ca.Request{Kind: ca.Client, CN: cn, URIs: splitList(uri), Days: days}
+	if cn == "" {
+		return issuePlan{}, fail(errors.New("a client needs -cn NAME (it names its files)"))
+	}
+	if !safeName.MatchString(cn) {
+		return issuePlan{}, fail(fmt.Errorf("-cn %q: use letters, digits, dot, dash and underscore for a client name (it names its files)", cn))
+	}
+	if out == "" && cfg != nil {
+		out = filepath.Join(cfgDir, "clients")
+	}
+	if out == "" {
+		say.Ln(stderr, "hsmgate: -out DIR is required (or -config: the files go to clients/ next to it)")
+		return issuePlan{}, 2
+	}
+	return issuePlan{req, filepath.Join(out, cn+".pem"), filepath.Join(out, cn+".key"), filepath.Join(out, "ca.pem")}, 0
+}
+
+func caIssue(stdout, stderr io.Writer, fail func(error) int, sub string, cfg *config.Config, cfgDir, dir, out, cn, dns, ips, uri string, days int, owner, cfgPath, tokName string, pinStdin bool, now time.Time) int {
+	var p issuePlan
+	var code int
+	if sub == "server" {
+		p, code = serverPlan(stdout, stderr, cfg, cn, dns, ips, days, out)
+	} else {
+		p, code = clientPlan(stderr, fail, cfg, cfgDir, cn, uri, days, out)
+	}
+	if code != 0 {
+		return code
+	}
+	if err := notThere(p.certPath, p.keyPath); err != nil {
 		return fail(err)
 	}
 	c, closeTok, err := loadAuthority(dir, cfgPath, tokName, pinStdin)
@@ -388,7 +405,7 @@ func caIssue(stdout, stderr io.Writer, fail func(error) int, sub string, cfg *co
 		return fail(err)
 	}
 	defer closeTok()
-	if err := writeIssued(stdout, c, req, certPath, keyPath, caPath, owner, now); err != nil {
+	if err := writeIssued(stdout, c, p.req, p.certPath, p.keyPath, p.caPath, owner, now); err != nil {
 		return fail(err)
 	}
 	return 0
@@ -453,13 +470,8 @@ func caSetup(stdout io.Writer, fail func(error) int, cfg *config.Config, cfgDir,
 	if err != nil {
 		return fail(err)
 	}
-	if _, err := os.Lstat(filepath.Join(dir, "ca.pem")); err != nil { // #nosec G703 -- an operator's path
-		if code := caInit(stdout, fail, dir, name, 0, mode, cfgPath, tokName, label, pinStdin, now); code != 0 {
-			return code
-		}
-		say.Ln(stdout)
-	} else {
-		say.F(stdout, "using the authority in %s\n\n", dir)
+	if code := authorityOrInit(stdout, fail, dir, name, mode, cfgPath, tokName, label, pinStdin, now); code != 0 {
+		return code
 	}
 	c, closeTok, err := loadAuthority(dir, cfgPath, tokName, pinStdin)
 	if err != nil {
@@ -469,17 +481,38 @@ func caSetup(stdout io.Writer, fail func(error) int, cfg *config.Config, cfgDir,
 	if err := writeIssued(stdout, c, req, cfg.TLS.Cert, cfg.TLS.Key, cfg.TLS.ClientCA, owner, now); err != nil {
 		return fail(err)
 	}
-	for _, n := range clientNames {
-		say.Ln(stdout)
-		cr := ca.Request{Kind: ca.Client, CN: n, Days: days}
-		if err := writeIssued(stdout, c, cr, filepath.Join(clientDir, n+".pem"), filepath.Join(clientDir, n+".key"), filepath.Join(clientDir, "ca.pem"), "", now); err != nil {
-			return fail(err)
-		}
+	if err := issueClients(stdout, c, clientNames, clientDir, days, now); err != nil {
+		return fail(err)
 	}
 	say.F(stdout, "\ndone. Start or restart the service (it reads these files at start); give each client its files (<name>.pem, <name>.key, ca.pem) and add it to clients: in %s.\n", cfgPath)
 	if len(clientNames) == 0 {
 		say.F(stdout, "a client certificate: hsmgate ca client -dir %s -config %s -cn NAME\n", dir, cfgPath)
 	}
+	return 0
+}
+
+// issueClients makes a certificate for each client name, in dir.
+func issueClients(stdout io.Writer, c *ca.CA, names []string, dir string, days int, now time.Time) error {
+	for _, n := range names {
+		say.Ln(stdout)
+		cr := ca.Request{Kind: ca.Client, CN: n, Days: days}
+		if err := writeIssued(stdout, c, cr, filepath.Join(dir, n+".pem"), filepath.Join(dir, n+".key"), filepath.Join(dir, "ca.pem"), "", now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// authorityOrInit makes the authority when dir has none, and says which it did; the code is not 0 when the command must stop with it.
+func authorityOrInit(stdout io.Writer, fail func(error) int, dir, name string, mode ca.Mode, cfgPath, tokName, label string, pinStdin bool, now time.Time) int {
+	if _, err := os.Lstat(filepath.Join(dir, "ca.pem")); err == nil { // #nosec G703 -- an operator's path
+		say.F(stdout, "using the authority in %s\n\n", dir)
+		return 0
+	}
+	if code := caInit(stdout, fail, dir, name, 0, mode, cfgPath, tokName, label, pinStdin, now); code != 0 {
+		return code
+	}
+	say.Ln(stdout)
 	return 0
 }
 
