@@ -103,76 +103,92 @@ func build(cfg *config.Config, auditOut io.Writer, checkOnly bool) (*Server, err
 	}
 	s.gen = gen
 	s.face = &transit.Face{Cfg: cfg, Tokens: gen.tokens, Policy: gen.pol, Audit: s.audit, Version: Version}
-	conc, wait := cfg.Limits.MaxConcurrent, time.Duration(cfg.Limits.QueueSeconds)*time.Second
-	if conc == 0 {
-		conc = 8
-	}
-	s.maxConns = cfg.Limits.MaxConnections
-	if s.maxConns == 0 {
-		s.maxConns = 128
-	}
-	if wait == 0 {
-		wait = 2 * time.Second
-	}
+	conc, maxConns, wait := limitsOf(cfg.Limits)
+	s.maxConns = maxConns
 	if cfg.Metrics.Enabled {
 		s.stats = metrics.New(cfg.Metrics.Detail == "full")
 		s.audit.Observer = s.stats.Observe
 	}
 	s.gate = gate.New(conc, wait)
 	s.face.Limit(s.gate)
+	s.HTTP = &http.Server{Addr: cfg.Listen, Handler: s.handler(cfg, gen), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10, ErrorLog: newErrorLog(nil), HTTP2: &http.HTTP2Config{MaxConcurrentStreams: 16}}
+	if cfg.InsecureLoopbackClient != "" {
+		if err := s.insecureLoopback(cfg, gen); err != nil {
+			return nil, err
+		}
+		return s, nil
+	}
+	s.secure(cfg, gen)
+	return s, nil
+}
+
+// limitsOf gives the limits of the configuration, with the defaults for what it leaves at 0: 8 operations at once, 128 connections, a wait of 2 seconds.
+func limitsOf(l config.Limits) (conc, maxConns int, wait time.Duration) {
+	conc, maxConns, wait = l.MaxConcurrent, l.MaxConnections, time.Duration(l.QueueSeconds)*time.Second
+	if conc == 0 {
+		conc = 8
+	}
+	if maxConns == 0 {
+		maxConns = 128
+	}
+	if wait == 0 {
+		wait = 2 * time.Second
+	}
+	return conc, maxConns, wait
+}
+
+// handler makes the faces that the configuration turns on, and the handler that sends a request to the one that handles it (the Transit face is the rest).
+func (s *Server) handler(cfg *config.Config, gen *generation) http.Handler {
 	var handler http.Handler = s.face
 	if cfg.KMSJSON.Enabled {
 		s.kms = &kmsjson.Face{Cfg: cfg, Tokens: gen.tokens, Policy: gen.pol, Audit: s.audit, Creds: gen.creds, Gate: s.gate, Created: time.Now(), Fails: peer.NewFailures(), MacKeys: kmsops.NewMacCache()}
-		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if kmsjson.IsKMSJSON(r) {
-				s.kms.ServeHTTP(w, r)
-				return
-			}
-			s.face.ServeHTTP(w, r)
-		})
+		handler = route(handler, kmsjson.IsKMSJSON, s.kms)
 	}
 	if cfg.KMSGRPC.Enabled {
 		s.grpc = kmsgrpc.New(s.audit, s.gate, cfg.KMSGRPC.TokenPath)
-		inner := handler
-		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if s.grpc.Handles(r) {
-				s.grpc.ServeHTTP(w, r)
-				return
-			}
-			inner.ServeHTTP(w, r)
-		})
+		handler = route(handler, s.grpc.Handles, s.grpc)
 	}
 	if cfg.KMSRest.Enabled {
 		s.rest = kmsrest.New(s.audit, s.gate, cfg.KMSRest.Tenant)
-		inner := handler
-		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if s.rest.Handles(r) {
-				s.rest.ServeHTTP(w, r)
-				return
-			}
-			inner.ServeHTTP(w, r)
-		})
+		handler = route(handler, s.rest.Handles, s.rest)
 	}
-	s.HTTP = &http.Server{Addr: cfg.Listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10, ErrorLog: newErrorLog(nil), HTTP2: &http.HTTP2Config{MaxConcurrentStreams: 16}}
-	if cfg.InsecureLoopbackClient != "" {
-		if !loopback(cfg.Listen) {
-			closeTokens(gen.tokens)
-			return nil, fmt.Errorf("insecure_loopback_client is allowed on a loopback address only")
+	return handler
+}
+
+// route sends the requests that handles accepts to face, and the others to inner.
+func route(inner http.Handler, handles func(*http.Request) bool, face http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handles(r) {
+			face.ServeHTTP(w, r)
+			return
 		}
-		who := cfg.InsecureLoopbackClient
-		s.face.Identify = func(*http.Request) (string, bool) { return who, true }
-		if s.kms != nil {
-			s.kms.Identify = func(*http.Request) (string, bool) { return "", true } // no certificate: the client is the one of the credential
-		}
-		if s.grpc != nil {
-			s.grpc.Reload(cfg, gen.tokens, gen.pol, func(*http.Request) (string, bool) { return "", true }, gen.gcreds)
-		}
-		if s.rest != nil {
-			s.rest.Reload(cfg, gen.tokens, gen.pol, func(*http.Request) (string, bool) { return "", true }, gen.rcreds)
-		}
-		s.Insecure = true
-		return s, nil
+		inner.ServeHTTP(w, r)
+	})
+}
+
+// insecureLoopback sets up the mode with no client certificate (the Insecure mode), which only a loopback address may have.
+func (s *Server) insecureLoopback(cfg *config.Config, gen *generation) error {
+	if !loopback(cfg.Listen) {
+		closeTokens(gen.tokens)
+		return fmt.Errorf("insecure_loopback_client is allowed on a loopback address only")
 	}
+	who := cfg.InsecureLoopbackClient
+	s.face.Identify = func(*http.Request) (string, bool) { return who, true }
+	if s.kms != nil {
+		s.kms.Identify = func(*http.Request) (string, bool) { return "", true } // no certificate: the client is the one of the credential
+	}
+	if s.grpc != nil {
+		s.grpc.Reload(cfg, gen.tokens, gen.pol, func(*http.Request) (string, bool) { return "", true }, gen.gcreds)
+	}
+	if s.rest != nil {
+		s.rest.Reload(cfg, gen.tokens, gen.pol, func(*http.Request) (string, bool) { return "", true }, gen.rcreds)
+	}
+	s.Insecure = true
+	return nil
+}
+
+// secure sets up the TLS mode: the client is the one of its certificate.
+func (s *Server) secure(cfg *config.Config, gen *generation) {
 	s.face.Identify = identifier(gen.auth)
 	if s.kms != nil {
 		s.kms.Identify = identifier(gen.auth)
@@ -194,7 +210,6 @@ func build(cfg *config.Config, auditOut io.Writer, checkOnly bool) (*Server, err
 		defer s.mu.RUnlock()
 		return s.gen.tlsCfg, nil
 	}}
-	return s, nil
 }
 
 // checkFIPS: with require_fips, checks that the cryptographic module is in FIPS 140-3 mode.
@@ -216,42 +231,9 @@ func identifier(a *authn.Authenticator) transit.Identify {
 // fresh are the tokens that were opened for it: the caller closes them if the generation is not used. removed are tokens of old that the new one does not name.
 func (s *Server) prepare(cfg *config.Config, old *generation) (gen *generation, removed map[string]backend.Token, fresh map[string]backend.Token, err error) {
 	fresh = map[string]backend.Token{}
-	tokens := map[string]backend.Token{}
-	for _, t := range cfg.Tokens {
-		var prev backend.Token
-		if old != nil {
-			prev = old.tokens[t.Name]
-		}
-		switch t.Type {
-		case "soft":
-			k, e := backend.NewSoft(t.Keys)
-			if e != nil {
-				return nil, nil, fresh, fmt.Errorf("token %s: %w", t.Name, e)
-			}
-			tokens[t.Name] = k
-		case "pkcs11":
-			pc := backend.PKCS11Config{Module: t.Module, TokenLabel: t.TokenLabel, TokenSerial: t.TokenSerial, Keys: t.Keys}
-			if p, ok := prev.(*backend.PKCS11); ok {
-				if !p.SameToken(pc) {
-					return nil, nil, fresh, fmt.Errorf("token %s: module, token_label and token_serial cannot change in a reload: restart", t.Name)
-				}
-				tokens[t.Name] = p.View(t.Keys)
-				continue
-			}
-			p, e := backend.OpenPKCS11(pc)
-			if e != nil {
-				return nil, nil, fresh, fmt.Errorf("token %s: %w", t.Name, e)
-			}
-			fresh[t.Name] = p
-			tokens[t.Name] = p
-			switch {
-			case t.PinFile == "":
-			case s.checkOnly:
-				checkPINFile(os.Stderr, t.Name, t.PinFile)
-			default:
-				unlockFromFile(p, t.Name, t.PinFile)
-			}
-		}
+	tokens, err := s.openTokens(cfg, old, fresh)
+	if err != nil {
+		return nil, nil, fresh, err
 	}
 	if err := VerifyDistinct(cfg, tokens); err != nil {
 		return nil, nil, fresh, err
@@ -284,22 +266,83 @@ func (s *Server) prepare(cfg *config.Config, old *generation) (gen *generation, 
 		counters = old.pol.Counters()
 	}
 	gen = &generation{creds: creds, gcreds: gcreds, rcreds: rcreds, cfg: cfg, tokens: tokens, auth: authn.New(cfg.Clients, roots), tlsCfg: tcfg, pol: policy.New(cfg, counters)}
-	// a token is gone when no token of the new generation is the same physical token (by identity, not by name: a name can be given to another token)
-	removed = map[string]backend.Token{}
-	if old != nil {
-		for n, t := range old.tokens {
-			still := false
-			for _, nt := range tokens {
-				if sameToken(t, nt) {
-					still = true
-				}
-			}
-			if !still {
-				removed[n] = t
-			}
+	return gen, goneTokens(old, tokens), fresh, nil
+}
+
+// openTokens opens the tokens of the configuration: a card of old that is the same one is kept (its keys are looked at again), and each one opened here is put in fresh (also
+// when a later one fails, so that the caller can close it).
+func (s *Server) openTokens(cfg *config.Config, old *generation, fresh map[string]backend.Token) (map[string]backend.Token, error) {
+	tokens := map[string]backend.Token{}
+	for _, t := range cfg.Tokens {
+		var prev backend.Token
+		if old != nil {
+			prev = old.tokens[t.Name]
+		}
+		if err := s.openToken(t, prev, tokens, fresh); err != nil {
+			return nil, err
 		}
 	}
-	return gen, removed, fresh, nil
+	return tokens, nil
+}
+
+func (s *Server) openToken(t config.Token, prev backend.Token, tokens, fresh map[string]backend.Token) error {
+	switch t.Type {
+	case "soft":
+		k, err := backend.NewSoft(t.Keys)
+		if err != nil {
+			return fmt.Errorf("token %s: %w", t.Name, err)
+		}
+		tokens[t.Name] = k
+	case "pkcs11":
+		return s.openPKCS11(t, prev, tokens, fresh)
+	}
+	return nil
+}
+
+func (s *Server) openPKCS11(t config.Token, prev backend.Token, tokens, fresh map[string]backend.Token) error {
+	pc := backend.PKCS11Config{Module: t.Module, TokenLabel: t.TokenLabel, TokenSerial: t.TokenSerial, Keys: t.Keys}
+	if p, ok := prev.(*backend.PKCS11); ok {
+		if !p.SameToken(pc) {
+			return fmt.Errorf("token %s: module, token_label and token_serial cannot change in a reload: restart", t.Name)
+		}
+		tokens[t.Name] = p.View(t.Keys)
+		return nil
+	}
+	p, err := backend.OpenPKCS11(pc)
+	if err != nil {
+		return fmt.Errorf("token %s: %w", t.Name, err)
+	}
+	fresh[t.Name] = p
+	tokens[t.Name] = p
+	switch {
+	case t.PinFile == "":
+	case s.checkOnly:
+		checkPINFile(os.Stderr, t.Name, t.PinFile)
+	default:
+		unlockFromFile(p, t.Name, t.PinFile)
+	}
+	return nil
+}
+
+// goneTokens are the tokens of old that the new generation does not use: a token is gone when no token of the new generation is the same physical token (by identity, not by
+// name: a name can be given to another token).
+func goneTokens(old *generation, tokens map[string]backend.Token) map[string]backend.Token {
+	removed := map[string]backend.Token{}
+	if old == nil {
+		return removed
+	}
+	for n, t := range old.tokens {
+		still := false
+		for _, nt := range tokens {
+			if sameToken(t, nt) {
+				still = true
+			}
+		}
+		if !still {
+			removed[n] = t
+		}
+	}
+	return removed
 }
 
 // postQuantumGroups are the hybrid key exchanges (an elliptic curve and ML-KEM) that tls.require_post_quantum leaves.
@@ -408,25 +451,10 @@ func (s *Server) Reload(cfg *config.Config) error {
 	s.mu.RLock()
 	old := s.gen
 	s.mu.RUnlock()
-	oc := old.cfg
-	if cfg.KMSJSON.Enabled != oc.KMSJSON.Enabled {
-		return fmt.Errorf("kmsjson.enabled cannot change in a reload: restart")
+	if err := needsRestart(old.cfg, cfg); err != nil {
+		return err
 	}
-	if cfg.KMSGRPC.Enabled != oc.KMSGRPC.Enabled || cfg.KMSGRPC.TokenPath != oc.KMSGRPC.TokenPath {
-		return fmt.Errorf("kmsgrpc.enabled and kmsgrpc.token_path cannot change in a reload: restart")
-	}
-	if cfg.KMSRest.Enabled != oc.KMSRest.Enabled || cfg.KMSRest.Tenant != oc.KMSRest.Tenant {
-		return fmt.Errorf("kmsrest.enabled and kmsrest.tenant cannot change in a reload: restart")
-	}
-	// the profiles and the metrics are set up when the process starts (the admin handler, the counters, the observer of the audit line): a reload that changed them would be accepted
-	// and do nothing, and an operator who turned the profiles off would believe that they are off
-	if cfg.Debug.Pprof != oc.Debug.Pprof || cfg.Metrics.Enabled != oc.Metrics.Enabled || cfg.Metrics.Detail != oc.Metrics.Detail {
-		return fmt.Errorf("debug.pprof, metrics.enabled and metrics.detail cannot change in a reload: restart")
-	}
-	if cfg.Listen != oc.Listen || cfg.AdminSocket != oc.AdminSocket || cfg.Audit.File != oc.Audit.File || cfg.Audit.Stdout != oc.Audit.Stdout || cfg.Audit.MaxSizeMB != oc.Audit.MaxSizeMB || cfg.Audit.MaxFiles != oc.Audit.MaxFiles || cfg.Audit.Sync != oc.Audit.Sync || cfg.Audit.WriteTimeoutSeconds != oc.Audit.WriteTimeoutSeconds || cfg.Limits != oc.Limits || cfg.Transit.Mount != oc.Transit.Mount {
-		return fmt.Errorf("listen, admin_socket, audit.*, limits and transit.mount cannot change in a reload: restart")
-	}
-	if err := samePINFiles(oc, cfg); err != nil {
+	if err := samePINFiles(old.cfg, cfg); err != nil {
 		return err
 	}
 	if err := checkFIPS(cfg); err != nil {
@@ -440,22 +468,7 @@ func (s *Server) Reload(cfg *config.Config) error {
 	s.mu.Lock()
 	s.gen = gen
 	s.mu.Unlock()
-	waitOld := s.face.Reload(cfg, gen.tokens, gen.pol, identifier(gen.auth))
-	if s.kms != nil {
-		waitKMS := s.kms.Reload(cfg, gen.tokens, gen.pol, identifier(gen.auth), gen.creds)
-		waitFirst := waitOld
-		waitOld = func() { waitFirst(); waitKMS() }
-	}
-	if s.grpc != nil {
-		waitGRPC := s.grpc.Reload(cfg, gen.tokens, gen.pol, identifier(gen.auth), gen.gcreds)
-		waitFirst := waitOld
-		waitOld = func() { waitFirst(); waitGRPC() }
-	}
-	if s.rest != nil {
-		waitRest := s.rest.Reload(cfg, gen.tokens, gen.pol, identifier(gen.auth), gen.rcreds)
-		waitFirst := waitOld
-		waitOld = func() { waitFirst(); waitRest() }
-	}
+	waitOld := s.reloadFaces(cfg, gen)
 	// a token that is gone tries no PIN that was waiting for it, also while its last requests finish
 	for _, t := range removed {
 		if w, ok := t.(interface{ StopWaiting() }); ok {
@@ -473,6 +486,56 @@ func (s *Server) Reload(cfg *config.Config) error {
 		closeTokens(removed)
 	}()
 	return nil
+}
+
+// reloadFaces gives the new generation to every face that is on, and returns what waits for the requests that began with the old one.
+func (s *Server) reloadFaces(cfg *config.Config, gen *generation) func() {
+	waitOld := s.face.Reload(cfg, gen.tokens, gen.pol, identifier(gen.auth))
+	if s.kms != nil {
+		waitKMS := s.kms.Reload(cfg, gen.tokens, gen.pol, identifier(gen.auth), gen.creds)
+		waitFirst := waitOld
+		waitOld = func() { waitFirst(); waitKMS() }
+	}
+	if s.grpc != nil {
+		waitGRPC := s.grpc.Reload(cfg, gen.tokens, gen.pol, identifier(gen.auth), gen.gcreds)
+		waitFirst := waitOld
+		waitOld = func() { waitFirst(); waitGRPC() }
+	}
+	if s.rest != nil {
+		waitRest := s.rest.Reload(cfg, gen.tokens, gen.pol, identifier(gen.auth), gen.rcreds)
+		waitFirst := waitOld
+		waitOld = func() { waitFirst(); waitRest() }
+	}
+	return waitOld
+}
+
+// needsRestart is the error for a change that a reload cannot apply, in the order of the checks: the faces, then the profiles and the metrics, then the rest.
+func needsRestart(oc, cfg *config.Config) error {
+	if cfg.KMSJSON.Enabled != oc.KMSJSON.Enabled {
+		return fmt.Errorf("kmsjson.enabled cannot change in a reload: restart")
+	}
+	if cfg.KMSGRPC.Enabled != oc.KMSGRPC.Enabled || cfg.KMSGRPC.TokenPath != oc.KMSGRPC.TokenPath {
+		return fmt.Errorf("kmsgrpc.enabled and kmsgrpc.token_path cannot change in a reload: restart")
+	}
+	if cfg.KMSRest.Enabled != oc.KMSRest.Enabled || cfg.KMSRest.Tenant != oc.KMSRest.Tenant {
+		return fmt.Errorf("kmsrest.enabled and kmsrest.tenant cannot change in a reload: restart")
+	}
+	// the profiles and the metrics are set up when the process starts (the admin handler, the counters, the observer of the audit line): a reload that changed them would be accepted
+	// and do nothing, and an operator who turned the profiles off would believe that they are off
+	if cfg.Debug.Pprof != oc.Debug.Pprof || cfg.Metrics.Enabled != oc.Metrics.Enabled || cfg.Metrics.Detail != oc.Metrics.Detail {
+		return fmt.Errorf("debug.pprof, metrics.enabled and metrics.detail cannot change in a reload: restart")
+	}
+	if !sameProcessSettings(oc, cfg) {
+		return fmt.Errorf("listen, admin_socket, audit.*, limits and transit.mount cannot change in a reload: restart")
+	}
+	return nil
+}
+
+// sameProcessSettings: the settings that are used when the process starts are the same in both.
+func sameProcessSettings(oc, cfg *config.Config) bool {
+	return cfg.Listen == oc.Listen && cfg.AdminSocket == oc.AdminSocket && cfg.Audit.File == oc.Audit.File && cfg.Audit.Stdout == oc.Audit.Stdout &&
+		cfg.Audit.MaxSizeMB == oc.Audit.MaxSizeMB && cfg.Audit.MaxFiles == oc.Audit.MaxFiles && cfg.Audit.Sync == oc.Audit.Sync &&
+		cfg.Audit.WriteTimeoutSeconds == oc.Audit.WriteTimeoutSeconds && cfg.Limits == oc.Limits && cfg.Transit.Mount == oc.Transit.Mount
 }
 
 // Tokens is the current set (the admin door uses it).
