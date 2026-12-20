@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The one entry point for fuzzing hsmgate: every runner (the pull request check, Buildbot, later CiNim) calls it the same way.
 
-    python3 -I tools/fuzz.py --seconds N --corpus DIR --crashes DIR --junit FILE
+    python3 -I tools/fuzz.py --seconds N --corpus DIR --crashes DIR --junit FILE [--cache DIR]
 
 What it does, for every FuzzXxx function of the module (found with `go test -list`, so a new target needs no line here):
   1. replays the saved crashes and the seed corpus of the repository (testdata/fuzz of the package); a failure there is a failure of the target, and it is not fuzzed;
@@ -12,6 +12,10 @@ What it does, for every FuzzXxx function of the module (found with `go test -lis
 
 Exit status 0 only when no target failed and each one measured at least 90 % of its seconds. The seconds it measured are the "elapsed" the fuzzer itself
 prints, never the wall clock of the process (a build is not fuzzing); a target with no such line measured 0.
+
+--cache DIR is a folder that the runner keeps between runs but may wipe at any time: GOCACHE (DIR/go-build) and GOMODCACHE (DIR/go-mod, where a toolchain that go.mod
+asks for is downloaded too) are under it and nowhere else, never in --corpus, which holds the corpus only. A wiped cache only makes the next run slower; Go leaves the toolchain it downloads (and a module or two) read-only, so make the folder writable (chmod -R u+w) before deleting it. Without the flag the
+runner's own caches are used.
 
 No network while fuzzing: the modules are fetched first, then GOPROXY is off. No secret and no token is read. The tools are the Go of go.mod and python3 of the
 runner's image. Go fuzzing does not use AddressSanitizer, so there is no vm.mmap_rnd_bits to check here; a libFuzzer or ASan target added later must check it.
@@ -90,9 +94,20 @@ def run(args, env, timeout):
     return p.returncode, p.stdout
 
 
-def package_dir(pkg):
+def go_env(cache):
+    """The environment of every go command: with --cache, the build cache, the module cache (a toolchain that go.mod asks for is downloaded into it) and the
+    flags that keep that folder removable are under it and nowhere else; without it, the ones of the runner's own user."""
+    env = os.environ.copy()
+    if cache is not None:
+        env["GOCACHE"] = str(cache / "go-build")
+        env["GOMODCACHE"] = str(cache / "go-mod")
+        env["GOFLAGS"] = (env.get("GOFLAGS", "") + " -modcacherw").strip()  # a module cache is read-only by default, and this folder may be wiped at any time
+    return env
+
+
+def package_dir(pkg, env):
     """The folder of a package."""
-    rc, out = run(["go", "list", "-f", "{{.Dir}}", pkg], os.environ.copy(), 300)
+    rc, out = run(["go", "list", "-f", "{{.Dir}}", pkg], env, 300)
     if rc != 0:
         raise RuntimeError("go list %s: %s" % (pkg, out.strip()))
     return Path(out.strip())
@@ -128,7 +143,7 @@ def fuzz_one(target, folder, seconds, corpus, crashes, env):
     pkg, name = target
     r = Result(pkg, name)
     r.requested = seconds
-    pkg_dir = package_dir(pkg)
+    pkg_dir = package_dir(pkg, env)
     saved = pkg_dir / "testdata" / "fuzz" / name
     before = set(files_in(saved))
     cache = corpus / folder
@@ -183,11 +198,15 @@ def main(argv):
     ap.add_argument("--corpus", type=Path, required=True, help="a folder that outlives the run: DIR/<target>/ for each target")
     ap.add_argument("--crashes", type=Path, required=True, help="where the inputs that made a target fail are written: DIR/<target>/")
     ap.add_argument("--junit", type=Path, required=True, help="the JUnit XML file to write")
+    ap.add_argument("--cache", type=Path, help="a folder that outlives the run but may be wiped at any time: the Go build cache and module cache go here, and nowhere else")
     a = ap.parse_args(argv)
     if a.seconds < 1:
         ap.error("--seconds must be 1 or more")
 
-    rc, listing = run(["go", "test", "-list", "^Fuzz", "./..."], os.environ.copy(), 1800)
+    base = go_env(a.cache)
+    if a.cache is not None:
+        a.cache.mkdir(parents=True, exist_ok=True)
+    rc, listing = run(["go", "test", "-list", "^Fuzz", "./..."], base, 1800)
     if rc != 0:
         print("go test -list failed:\n" + tail(listing), file=sys.stderr)
         return 2
@@ -196,11 +215,11 @@ def main(argv):
         print("no fuzz targets found", file=sys.stderr)
         return 2
     folders = directory_names(targets)
-    rc, out = run(["go", "mod", "download"], os.environ.copy(), 1800)  # the last use of the network
+    rc, out = run(["go", "mod", "download"], base, 1800)  # the last use of the network
     if rc != 0:
         print("go mod download failed:\n" + tail(out), file=sys.stderr)
         return 2
-    env = os.environ.copy()
+    env = dict(base)
     env["GOPROXY"] = "off"
     each = max(1, a.seconds // len(targets))
     results = []
