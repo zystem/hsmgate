@@ -1,9 +1,11 @@
 name: Fuzz
 
-# Every FuzzXxx of the module (tools/ci fuzz finds them itself, so a new target needs no line here), the parsers of what the network and the files give us:
-#  - a pull request that changes Go code: a quarter of a minute each, after the normal tests have replayed the saved corpus and crashes;
-#  - once a week a minute each, once a month a quarter of an hour each (and when asked, for as long as asked).
-# The verdict is the JUnit XML file; the crashes (testdata/fuzz of the package, to be added to the repository as regression cases) and the XML are kept as artifacts.
+# Every FuzzXxx of the module (tools/fuzz.py finds them itself, so a new target needs no line here), the parsers of what the network and the files give us. The one
+# entry point is `python3 -I tools/fuzz.py --seconds N --corpus DIR --crashes DIR --junit FILE`; Buildbot (later CiNim) calls it the same way for the long run with a corpus that is kept.
+#  - a pull request that changes Go code: 255 seconds in all (15 each), after the normal tests have replayed the saved corpus and crashes;
+#  - once a week 1020 seconds in all (a minute each), once a month 15300 (a quarter of an hour each) (and when asked, for as long as asked). These two stay until the first long
+#    run on Buildbot through the same script has passed; they are then removed (the corpus must be kept between runs, and a GitHub run does not keep it).
+# The verdict is the JUnit XML file (a target that measured under 90 % of its seconds fails); the crashes and the corpus of the run and the XML are kept as artifacts.
 on:
   pull_request:
     paths: ["**.go", "go.mod", "go.sum", ".github/workflows/fuzz.yml"]
@@ -12,9 +14,9 @@ on:
     - cron: "17 1 1 * *"
   workflow_dispatch:
     inputs:
-      fuzztime:
-        description: "per target (a Go duration: 60s, 15m)"
-        default: "60s"
+      seconds:
+        description: "in all, divided among the targets (17 targets: 1020 is a minute each)"
+        default: "1020"
         required: false
 
 permissions:
@@ -26,14 +28,16 @@ jobs:
     container: golang:1.27.5-bookworm
     timeout-minutes: 300
     env:
-      FUZZTIME: ${{ github.event.inputs.fuzztime || (github.event_name == 'pull_request' && '15s') || (github.event.schedule == '17 1 1 * *' && '15m') || '60s' }}
+      FUZZ_SECONDS: ${{ github.event.inputs.seconds || (github.event_name == 'pull_request' && '255') || (github.event.schedule == '17 1 1 * *' && '15300') || '1020' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: The tests of the entry point
+        run: python3 -I tools/test_fuzz.py
       - name: Fuzz every target
-        run: go run ./tools/ci fuzz -junit fuzz-results.xml
+        run: python3 -I tools/fuzz.py --seconds "$FUZZ_SECONDS" --corpus fuzz-corpus --crashes fuzz-crashes --junit fuzz-results.xml
       - name: Results and crashes
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -41,6 +45,7 @@ jobs:
           name: fuzz-results
           path: |
             fuzz-results.xml
-            **/testdata/fuzz/
+            fuzz-corpus/
+            fuzz-crashes/
           if-no-files-found: warn
           retention-days: 30
