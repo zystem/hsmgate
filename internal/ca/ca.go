@@ -161,85 +161,29 @@ func (d derive) Derive(peer []byte) ([]byte, error) { return d.tok.Derive(d.labe
 
 // Init makes a new authority in dir (which is created, mode 0700, if it is not there). It refuses to touch a directory that already holds one.
 func Init(dir string, o Options, now time.Time) error {
-	name, days, mode := o.Name, o.Days, o.Mode
-	if name == "" {
-		name = "hsmgate CA"
-	}
-	if days <= 0 {
-		days = DefaultCADays
-	}
-	if mode == "" {
-		mode = ModeFile
-	}
-	if mode != ModeFile && (o.Token == nil || o.Label == "" || o.TokenName == "") {
-		return fmt.Errorf("the mode %s needs a token and the label of its key", mode)
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	name, days, mode, err := initChoices(o)
+	if err != nil {
 		return err
 	}
-	for _, f := range []string{keyFile, sealedFile, certFile, metaFile} {
-		if _, err := os.Lstat(filepath.Join(dir, f)); err == nil {
-			return fmt.Errorf("%s already holds an authority: it is not overwritten", dir)
-		}
+	if err := prepareDir(dir); err != nil {
+		return err
 	}
-	var signer crypto.Signer
-	var keyDER []byte
-	switch mode {
-	case ModeFile, ModeSealed:
-		key, err := newKey()
-		if err != nil {
-			return err
-		}
-		signer = key
-		if keyDER, err = x509.MarshalPKCS8PrivateKey(key); err != nil {
-			return err
-		}
-		defer wipe(keyDER)
-	case ModeToken:
-		ts, err := newTokenSigner(o.Token, o.Label)
-		if err != nil {
-			return err
-		}
-		signer = ts
-	default:
-		return fmt.Errorf("unknown mode %q", mode)
+	signer, keyDER, err := initSigner(mode, o)
+	if err != nil {
+		return err
 	}
+	defer wipe(keyDER)
 	sn, err := serial()
 	if err != nil {
 		return err
 	}
-	tpl := &x509.Certificate{
-		SerialNumber:          sn,
-		Subject:               pkix.Name{CommonName: name},
-		NotBefore:             now.Add(-clockSkew).UTC(),
-		NotAfter:              now.AddDate(0, 0, days).UTC(),
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-		MaxPathLen:            0,
-		MaxPathLenZero:        true, // it signs certificates of programs, not other authorities
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-	}
+	tpl := authorityTemplate(sn, name, days, now)
 	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, signer.Public(), signer)
 	if err != nil {
 		return err
 	}
-	switch mode {
-	case ModeFile:
-		if err := writeNew(filepath.Join(dir, keyFile), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
-			return err
-		}
-	case ModeSealed:
-		point, err := o.Token.Point(o.Label)
-		if err != nil {
-			return fmt.Errorf("the token's key %q: %w", o.Label, err)
-		}
-		text, err := ecies.Wrap(point, keyDER, []byte(sealAAD)) // sealing needs no login
-		if err != nil {
-			return err
-		}
-		if err := writeNew(filepath.Join(dir, sealedFile), []byte(text+"\n"), 0o644); err != nil {
-			return err
-		}
+	if err := writeAuthorityKey(dir, mode, o, keyDER); err != nil {
+		return err
 	}
 	meta := Meta{Mode: mode}
 	if mode != ModeFile {
@@ -250,6 +194,93 @@ func Init(dir string, o Options, now time.Time) error {
 		return err
 	}
 	return writeNew(filepath.Join(dir, certFile), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644)
+}
+
+// initChoices fills in what Init was not told (the name, the days, the mode) and checks that a mode that uses a token has one.
+func initChoices(o Options) (name string, days int, mode Mode, err error) {
+	name, days, mode = o.Name, o.Days, o.Mode
+	if name == "" {
+		name = "hsmgate CA"
+	}
+	if days <= 0 {
+		days = DefaultCADays
+	}
+	if mode == "" {
+		mode = ModeFile
+	}
+	if mode != ModeFile && (o.Token == nil || o.Label == "" || o.TokenName == "") {
+		return "", 0, "", fmt.Errorf("the mode %s needs a token and the label of its key", mode)
+	}
+	return name, days, mode, nil
+}
+
+// prepareDir makes dir and refuses it when it already holds an authority.
+func prepareDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	for _, f := range []string{keyFile, sealedFile, certFile, metaFile} {
+		if _, err := os.Lstat(filepath.Join(dir, f)); err == nil {
+			return fmt.Errorf("%s already holds an authority: it is not overwritten", dir)
+		}
+	}
+	return nil
+}
+
+// initSigner makes the key that signs the certificate of the authority: a new one (and its PKCS#8 form, which the caller wipes) or the signer of a key on the token.
+func initSigner(mode Mode, o Options) (crypto.Signer, []byte, error) {
+	switch mode {
+	case ModeFile, ModeSealed:
+		key, err := newKey()
+		if err != nil {
+			return nil, nil, err
+		}
+		keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+		if err != nil {
+			return nil, nil, err
+		}
+		return key, keyDER, nil
+	case ModeToken:
+		ts, err := newTokenSigner(o.Token, o.Label)
+		if err != nil {
+			return nil, nil, err
+		}
+		return ts, nil, nil
+	}
+	return nil, nil, fmt.Errorf("unknown mode %q", mode)
+}
+
+func authorityTemplate(sn *big.Int, name string, days int, now time.Time) *x509.Certificate {
+	return &x509.Certificate{
+		SerialNumber:          sn,
+		Subject:               pkix.Name{CommonName: name},
+		NotBefore:             now.Add(-clockSkew).UTC(),
+		NotAfter:              now.AddDate(0, 0, days).UTC(),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		MaxPathLen:            0,
+		MaxPathLenZero:        true, // it signs certificates of programs, not other authorities
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+}
+
+// writeAuthorityKey writes the key of a file authority, or the key sealed to the token of a sealed one; a key on a token is not written.
+func writeAuthorityKey(dir string, mode Mode, o Options, keyDER []byte) error {
+	switch mode {
+	case ModeFile:
+		return writeNew(filepath.Join(dir, keyFile), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600)
+	case ModeSealed:
+		point, err := o.Token.Point(o.Label)
+		if err != nil {
+			return fmt.Errorf("the token's key %q: %w", o.Label, err)
+		}
+		text, err := ecies.Wrap(point, keyDER, []byte(sealAAD)) // sealing needs no login
+		if err != nil {
+			return err
+		}
+		return writeNew(filepath.Join(dir, sealedFile), []byte(text+"\n"), 0o644)
+	}
+	return nil
 }
 
 func wipe(b []byte) {
@@ -320,57 +351,14 @@ func Load(dir string, tok backend.Token) (*CA, error) {
 	}
 	switch c.Meta.Mode {
 	case ModeFile:
-		kp := filepath.Join(dir, keyFile)
-		st, err := os.Lstat(kp)
-		if err != nil {
-			return nil, fmt.Errorf("no key in %s (make an authority with: hsmgate ca init -dir %s)", dir, dir)
-		}
-		if !st.Mode().IsRegular() || st.Mode().Perm()&0o077 != 0 {
-			return nil, fmt.Errorf("%s must be a regular file that group and others cannot read (mode %o)", kp, st.Mode().Perm())
-		}
-		kb, err := os.ReadFile(kp) // #nosec G304
-		if err != nil {
-			return nil, err
-		}
-		blk, _ := pem.Decode(kb)
-		if blk == nil {
-			return nil, fmt.Errorf("%s holds no PEM block", kp)
-		}
-		if c.signer, err = parseKey(blk.Bytes, kp); err != nil {
-			return nil, err
-		}
+		err = c.loadFileKey(dir)
 	case ModeSealed:
-		if tok == nil {
-			return nil, errors.New("this authority's key is sealed to a token: give the token (-config, -token) and unlock it")
-		}
-		text, err := os.ReadFile(filepath.Join(dir, sealedFile)) // #nosec G304
-		if err != nil {
-			return nil, err
-		}
-		point, err := tok.Point(c.Meta.Label)
-		if err != nil {
-			return nil, fmt.Errorf("the token's key %q: %w", c.Meta.Label, err)
-		}
-		der, err := ecies.Unwrap(point, derive{tok, c.Meta.Label}, strings.TrimSpace(string(text)), []byte(sealAAD))
-		if err != nil {
-			if errors.Is(err, ecies.ErrWrongKey) || errors.Is(err, ecies.ErrDamaged) {
-				return nil, errors.New("the sealed key does not open with this token's key: it is another token, or the file is damaged")
-			}
-			return nil, err
-		}
-		defer wipe(der)
-		if c.signer, err = parseKey(der, filepath.Join(dir, sealedFile)); err != nil {
-			return nil, err
-		}
+		err = c.loadSealedKey(dir, tok)
 	case ModeToken:
-		if tok == nil {
-			return nil, errors.New("this authority's key is on a token: give the token (-config, -token) and unlock it")
-		}
-		ts, err := newTokenSigner(tok, c.Meta.Label)
-		if err != nil {
-			return nil, err
-		}
-		c.signer = ts
+		err = c.loadTokenKey(tok)
+	}
+	if err != nil {
+		return nil, err
 	}
 	pub, ok := c.Cert.PublicKey.(*ecdsa.PublicKey)
 	sp, sok := c.signer.Public().(*ecdsa.PublicKey)
@@ -378,6 +366,63 @@ func Load(dir string, tok backend.Token) (*CA, error) {
 		return nil, fmt.Errorf("the key of the authority (%s) is not the key of %s", c.Meta.Mode, filepath.Join(dir, certFile))
 	}
 	return c, nil
+}
+
+func (c *CA) loadFileKey(dir string) error {
+	kp := filepath.Join(dir, keyFile)
+	st, err := os.Lstat(kp)
+	if err != nil {
+		return fmt.Errorf("no key in %s (make an authority with: hsmgate ca init -dir %s)", dir, dir)
+	}
+	if !st.Mode().IsRegular() || st.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("%s must be a regular file that group and others cannot read (mode %o)", kp, st.Mode().Perm())
+	}
+	kb, err := os.ReadFile(kp) // #nosec G304
+	if err != nil {
+		return err
+	}
+	blk, _ := pem.Decode(kb)
+	if blk == nil {
+		return fmt.Errorf("%s holds no PEM block", kp)
+	}
+	c.signer, err = parseKey(blk.Bytes, kp)
+	return err
+}
+
+func (c *CA) loadSealedKey(dir string, tok backend.Token) error {
+	if tok == nil {
+		return errors.New("this authority's key is sealed to a token: give the token (-config, -token) and unlock it")
+	}
+	text, err := os.ReadFile(filepath.Join(dir, sealedFile)) // #nosec G304
+	if err != nil {
+		return err
+	}
+	point, err := tok.Point(c.Meta.Label)
+	if err != nil {
+		return fmt.Errorf("the token's key %q: %w", c.Meta.Label, err)
+	}
+	der, err := ecies.Unwrap(point, derive{tok, c.Meta.Label}, strings.TrimSpace(string(text)), []byte(sealAAD))
+	if err != nil {
+		if errors.Is(err, ecies.ErrWrongKey) || errors.Is(err, ecies.ErrDamaged) {
+			return errors.New("the sealed key does not open with this token's key: it is another token, or the file is damaged")
+		}
+		return err
+	}
+	defer wipe(der)
+	c.signer, err = parseKey(der, filepath.Join(dir, sealedFile))
+	return err
+}
+
+func (c *CA) loadTokenKey(tok backend.Token) error {
+	if tok == nil {
+		return errors.New("this authority's key is on a token: give the token (-config, -token) and unlock it")
+	}
+	ts, err := newTokenSigner(tok, c.Meta.Label)
+	if err != nil {
+		return err
+	}
+	c.signer = ts
+	return nil
 }
 
 // parseKey reads the private key of the authority. The key written by this program is PKCS#8 (the PEM block "PRIVATE KEY"); the key of an authority made with OpenSSL
@@ -424,19 +469,9 @@ func validName(s string) bool {
 
 // Issue makes a key pair and a certificate signed by the authority, and records it in the index. It never makes a certificate that outlives the authority.
 func (c *CA) Issue(r Request, now time.Time) (*Issued, error) {
-	days := r.Days
-	if days <= 0 {
-		days = DefaultDays
-	}
-	notAfter := now.AddDate(0, 0, days).UTC()
-	if notAfter.After(c.Cert.NotAfter) {
-		return nil, fmt.Errorf("the certificate would outlive the authority (it ends %s): give fewer days", c.Cert.NotAfter.Format("2006-01-02"))
-	}
-	if !now.Before(c.Cert.NotAfter) {
-		return nil, fmt.Errorf("the authority expired on %s", c.Cert.NotAfter.Format("2006-01-02"))
-	}
-	if len(r.DNS)+len(r.IPs)+len(r.URIs) > maxNames {
-		return nil, fmt.Errorf("at most %d names in a certificate", maxNames)
+	notAfter, err := c.admit(r, now)
+	if err != nil {
+		return nil, err
 	}
 	tpl := &x509.Certificate{
 		NotBefore:             now.Add(-clockSkew).UTC(),
@@ -444,45 +479,11 @@ func (c *CA) Issue(r Request, now time.Time) (*Issued, error) {
 		BasicConstraintsValid: true,
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 	}
-	for _, d := range r.DNS {
-		if !validName(d) {
-			return nil, fmt.Errorf("%q is not a DNS name", d)
-		}
+	if err := addNames(tpl, r); err != nil {
+		return nil, err
 	}
-	tpl.DNSNames = r.DNS
-	tpl.IPAddresses = r.IPs
-	for _, u := range r.URIs {
-		pu, err := url.Parse(u)
-		if err != nil || pu.Scheme == "" || pu.Host == "" && pu.Opaque == "" {
-			return nil, fmt.Errorf("%q is not a URI", u)
-		}
-		tpl.URIs = append(tpl.URIs, pu)
-	}
-	switch r.Kind {
-	case Server:
-		if len(r.DNS)+len(r.IPs) == 0 {
-			return nil, errors.New("a server certificate needs at least one DNS name or IP address")
-		}
-		tpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
-		tpl.Subject.CommonName = r.CN
-		if tpl.Subject.CommonName == "" {
-			if len(r.DNS) > 0 {
-				tpl.Subject.CommonName = r.DNS[0]
-			} else {
-				tpl.Subject.CommonName = r.IPs[0].String()
-			}
-		}
-	case Client:
-		if r.CN == "" && len(r.URIs) == 0 {
-			return nil, errors.New("a client certificate needs a CN or a URI")
-		}
-		if len(r.DNS)+len(r.IPs) > 0 {
-			return nil, errors.New("a client certificate has no DNS names or IP addresses")
-		}
-		tpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
-		tpl.Subject.CommonName = r.CN
-	default:
-		return nil, errors.New("unknown kind")
+	if err := addKind(tpl, r); err != nil {
+		return nil, err
 	}
 	if tpl.Subject.CommonName != "" && !validName(tpl.Subject.CommonName) {
 		return nil, fmt.Errorf("%q is not a usable common name", tpl.Subject.CommonName)
@@ -516,6 +517,75 @@ func (c *CA) Issue(r Request, now time.Time) (*Issued, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// admit checks the life of the certificate against the life of the authority and the number of names, and gives the end of the certificate.
+func (c *CA) admit(r Request, now time.Time) (time.Time, error) {
+	days := r.Days
+	if days <= 0 {
+		days = DefaultDays
+	}
+	notAfter := now.AddDate(0, 0, days).UTC()
+	if notAfter.After(c.Cert.NotAfter) {
+		return time.Time{}, fmt.Errorf("the certificate would outlive the authority (it ends %s): give fewer days", c.Cert.NotAfter.Format("2006-01-02"))
+	}
+	if !now.Before(c.Cert.NotAfter) {
+		return time.Time{}, fmt.Errorf("the authority expired on %s", c.Cert.NotAfter.Format("2006-01-02"))
+	}
+	if len(r.DNS)+len(r.IPs)+len(r.URIs) > maxNames {
+		return time.Time{}, fmt.Errorf("at most %d names in a certificate", maxNames)
+	}
+	return notAfter, nil
+}
+
+// addNames puts the DNS names, the addresses and the URIs of the request into the template.
+func addNames(tpl *x509.Certificate, r Request) error {
+	for _, d := range r.DNS {
+		if !validName(d) {
+			return fmt.Errorf("%q is not a DNS name", d)
+		}
+	}
+	tpl.DNSNames = r.DNS
+	tpl.IPAddresses = r.IPs
+	for _, u := range r.URIs {
+		pu, err := url.Parse(u)
+		if err != nil || pu.Scheme == "" || pu.Host == "" && pu.Opaque == "" {
+			return fmt.Errorf("%q is not a URI", u)
+		}
+		tpl.URIs = append(tpl.URIs, pu)
+	}
+	return nil
+}
+
+// addKind sets the key usage and the common name of a server or a client certificate, and refuses what the kind may not have.
+func addKind(tpl *x509.Certificate, r Request) error {
+	switch r.Kind {
+	case Server:
+		if len(r.DNS)+len(r.IPs) == 0 {
+			return errors.New("a server certificate needs at least one DNS name or IP address")
+		}
+		tpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+		tpl.Subject.CommonName = r.CN
+		if tpl.Subject.CommonName == "" {
+			if len(r.DNS) > 0 {
+				tpl.Subject.CommonName = r.DNS[0]
+			} else {
+				tpl.Subject.CommonName = r.IPs[0].String()
+			}
+		}
+	case Client:
+		if r.CN == "" && len(r.URIs) == 0 {
+			return errors.New("a client certificate needs a CN or a URI")
+		}
+		if len(r.DNS)+len(r.IPs) > 0 {
+			return errors.New("a client certificate has no DNS names or IP addresses")
+		}
+		tpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+		tpl.Subject.CommonName = r.CN
+	default:
+		return errors.New("unknown kind")
+	}
+	return nil
 }
 
 // record appends a line to the index: serial, kind, common name, names, end of life, fingerprint.
