@@ -29,6 +29,8 @@ jobs:
       - run: retry-net go mod download
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
+      - name: The tests of the fuzz entry point (tools/fuzz.py)
+        run: python3 -I tools/test_fuzz.py
       # the coverage gate is for the program; the tools (tools/soak is a load generator) are tested but not counted
       - run: go run ./tools/ci gotest -race -coverprofile=cover.out
       - run: go test -race ./tools/...
