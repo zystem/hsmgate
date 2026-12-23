@@ -1,7 +1,7 @@
 # hsmgate with the OpenSC PKCS#11 module (a SmartCard-HSM through the host's pcscd). cgo is needed by the PKCS#11 binding, so the binary is dynamic.
 # The final image is distroless: glibc, the CA certificates and nothing else (no shell, no package manager, none of the 97 packages of a Debian image that the service never uses);
 # the OpenSC module and the libraries it needs are copied into it from a Debian stage. Base images are pinned by digest (Dependabot updates them).
-FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS build
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS build
 ARG VERSION=dev
 # GOFIPS140=v1.0.0 builds with the frozen Go cryptographic module and runs with fips140=on by default (docs/compliance.md); empty: the usual build
 ARG GOFIPS140=
