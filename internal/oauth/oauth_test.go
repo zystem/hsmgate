@@ -342,8 +342,8 @@ func TestNotBefore(t *testing.T) {
 	}
 }
 
-// A public key file is read only when it holds an RSA key of 2048 bits or more.
-func FuzzReadRSAPublic(f *testing.F) {
+// The text of a public key file is accepted only when it holds an RSA key of 2048 bits or more.
+func FuzzParseRSAPublic(f *testing.F) {
 	k, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		f.Fatal(err)
@@ -352,13 +352,8 @@ func FuzzReadRSAPublic(f *testing.F) {
 	f.Add(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
 	f.Add(pem.EncodeToMemory(&pem.Block{Type: "RSA PUBLIC KEY", Bytes: x509.MarshalPKCS1PublicKey(&k.PublicKey)}))
 	f.Add([]byte("-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n"))
-	dir := f.TempDir()
-	path := filepath.Join(dir, "k.pem")
 	f.Fuzz(func(t *testing.T, b []byte) {
-		if err := os.WriteFile(path, b, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if pub, err := ReadRSAPublic(path); err == nil && (pub == nil || pub.N.BitLen() < 2048) {
+		if pub, err := ParseRSAPublic(b); err == nil && (pub == nil || pub.N.BitLen() < 2048) {
 			t.Fatalf("accepted %q", b)
 		}
 	})

@@ -355,6 +355,12 @@ func ReadRSAPublic(path string) (*rsa.PublicKey, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ParseRSAPublic(b)
+}
+
+// ParseRSAPublic reads the text of a PEM file (at most 16 KiB) with an RSA public key (PKIX or PKCS#1) or a certificate, of 2048 bits or more.
+func ParseRSAPublic(b []byte) (*rsa.PublicKey, error) {
+	var err error
 	if len(b) > 16<<10 {
 		return nil, errors.New("the file is too large")
 	}
