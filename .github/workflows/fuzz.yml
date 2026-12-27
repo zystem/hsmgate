@@ -3,13 +3,10 @@ name: Fuzz
 # The long runs of every FuzzXxx of the module (tools/fuzz.py finds them itself, so a new target needs no line here), the parsers of what the network and the files give us. The one
 # entry point is `python3 -I tools/fuzz.py --seconds N --corpus DIR --crashes DIR --junit FILE`; Buildbot (later CiNim) calls it the same way for the long run with a corpus that is kept.
 # The short run of a pull request is fuzz-pr.yml (the workflow of zystem/ci).
-#  - once a week 1020 seconds in all (a minute each), once a month 15300 (a quarter of an hour each) (and when asked, for as long as asked). These two stay until the first long
-#    run on Buildbot through the same script has passed; they are then removed (the corpus must be kept between runs, and a GitHub run does not keep it).
+#  - only when asked (workflow_dispatch), for as long as asked. The weekly and monthly runs are not here: they run on CiNim through the same script with a corpus that is kept
+#    (the first weekly run passed on 2026-12-27); a GitHub run does not keep the corpus between runs.
 # The verdict is the JUnit XML file (a target that measured under 90 % of its seconds fails); the crashes and the corpus of the run and the XML are kept as artifacts.
 on:
-  schedule:
-    - cron: "17 3 * * 0"
-    - cron: "17 1 1 * *"
   workflow_dispatch:
     inputs:
       seconds:
@@ -26,7 +23,7 @@ jobs:
     container: golang:1.27.5-bookworm
     timeout-minutes: 300
     env:
-      FUZZ_SECONDS: ${{ github.event.inputs.seconds || (github.event.schedule == '17 1 1 * *' && '15300') || '1020' }}
+      FUZZ_SECONDS: ${{ github.event.inputs.seconds }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
