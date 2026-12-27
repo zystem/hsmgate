@@ -3,8 +3,6 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"io/fs"
@@ -12,7 +10,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/zystem/hsmgate/internal/say"
 )
@@ -41,20 +38,6 @@ func copyFile(src, dst string, mode os.FileMode) error {
 		return err
 	}
 	return os.Chmod(dst, mode)
-}
-
-// sha256File writes NAME.sha256 with the line `sha256sum NAME` printed: the hash, two spaces, the name as given.
-func sha256File(path string) error {
-	f, err := os.Open(path) // #nosec G304 -- as above
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }() // opened to read only: nothing to flush
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return err
-	}
-	return os.WriteFile(path+".sha256", []byte(hex.EncodeToString(h.Sum(nil))+"  "+path+"\n"), 0o644) // #nosec G306 -- a public checksum
 }
 
 // tarGz writes the files and directories (the names as given, below the current directory) as a .tar.gz.
@@ -148,17 +131,9 @@ func releasepkg(t *tool, args []string) error {
 			return err
 		}
 	}
-	if err := sha256File(filepath.Join(*dist, "hsmgate-setup-linux-amd64")); err != nil {
-		return err
-	}
 	// the deb, the rpm and the AppImage (the same program as the Packages workflow; nfpm and appimagetool are pinned in it)
 	if err := t.show("", []string{"BUILD_DIR=" + *buildDir, "DIST_DIR=" + *dist}, "go", "run", "./tools/pkgbuild", version); err != nil {
 		return fmt.Errorf("tools/pkgbuild: %w", err)
-	}
-	for _, n := range []string{"hsmgate-linux-amd64", "hsmgate-linux-amd64-fips"} {
-		if err := sha256File(filepath.Join(*dist, n)); err != nil {
-			return err
-		}
 	}
 	if err := tarGz(filepath.Join(*dist, "hsmgate-deploy.tar.gz"), []string{"LICENSE", "README.md", "api", "deploy", "docs"}); err != nil {
 		return err
@@ -168,41 +143,6 @@ func releasepkg(t *tool, args []string) error {
 	}
 	// the Helm chart, with the version of the tag (the chart takes the image of the same tag by default)
 	return t.show("", nil, "helm", "package", "deploy/helm/hsmgate", "--version", version, "--app-version", tag, "-d", *dist)
-}
-
-// signed are the files of a release that get a signature (the patterns are those of the release's files).
-var signed = []string{
-	"hsmgate-linux-amd64", "hsmgate-linux-amd64-fips", "hsmgate-setup-linux-amd64", "hsmgate_*.deb", "hsmgate-*.rpm", "hsmgate-*.AppImage",
-	"hsmgate-deploy.tar.gz", "hsmgate-*.tgz", "hsmgate.spdx.json", "hsmgate.openvex.json",
-}
-
-// signfiles: ci signfiles [-dist dist]: cosign sign-blob (keyless) of each file, with its bundle NAME.sigstore.json
-func signfiles(t *tool, args []string) error {
-	fs := t.flags("signfiles")
-	dist := fs.String("dist", "dist", "the directory of the release files")
-	if err := parse(fs, args); err != nil {
-		return err
-	}
-	seen := map[string]bool{}
-	for _, pat := range signed {
-		matches, err := filepath.Glob(filepath.Join(*dist, pat))
-		if err != nil {
-			return err
-		}
-		if len(matches) == 0 {
-			return fmt.Errorf("no file matches %s", filepath.Join(*dist, pat))
-		}
-		for _, f := range matches {
-			if seen[f] {
-				continue
-			}
-			seen[f] = true
-			if err := t.show("", nil, "cosign", "sign-blob", "--yes", "--bundle", f+".sigstore.json", f); err != nil {
-				return fmt.Errorf("cosign sign-blob %s: %w", f, err)
-			}
-		}
-	}
-	return nil
 }
 
 // digestOf is the digest that `helm push` prints on a line "Digest: sha256:...".
@@ -217,7 +157,7 @@ func digestOf(output string) string {
 
 // chartpush: ci chartpush, with GH_TOKEN, ACTOR, OWNER and TAG in the environment, and GITHUB_OUTPUT
 //
-// Logs in to ghcr.io, pushes the chart package of dist/, signs it by its digest and writes `digest=...` to GITHUB_OUTPUT.
+// Logs in to ghcr.io, pushes the chart package of dist/ and writes `digest=...` to GITHUB_OUTPUT (the shared release workflow signs and attests it by that digest).
 func chartpush(t *tool, args []string) error {
 	fs := t.flags("chartpush")
 	dist := fs.String("dist", "dist", "the directory of the release files")
@@ -251,89 +191,5 @@ func chartpush(t *tool, args []string) error {
 	if err := appendTo(out, "digest="+d+"\n"); err != nil {
 		return err
 	}
-	return t.show("", nil, "cosign", "sign", "--yes", "ghcr.io/"+owner+"/charts/hsmgate@"+d)
-}
-
-// attested are the files that have a build provenance attestation: the signed ones but the SBOM and the VEX document (they carry the cosign signature only).
-var attested = signed[:len(signed)-2]
-
-const attestTries = 5
-
-var attestWait = 10 * time.Second
-
-// attestfiles: ci attestfiles [-dist dist], with GITHUB_REPOSITORY (OWNER/NAME) in the environment.
-//
-// For each attested file: `gh attestation download` (the bundle, written next to the file as sha256-<digest>.jsonl) renamed to NAME.intoto.jsonl, which the release
-// then carries as an asset, and `gh attestation verify` of the file against that bundle, from this repository and signed by the release workflow. A file whose
-// attestation does not verify fails the release.
-func attestfiles(t *tool, args []string) error {
-	fs := t.flags("attestfiles")
-	dist := fs.String("dist", "dist", "the directory of the release files")
-	if err := parse(fs, args); err != nil {
-		return err
-	}
-	repo, err := t.need("GITHUB_REPOSITORY")
-	if err != nil {
-		return err
-	}
-	seen := map[string]bool{}
-	for _, pat := range attested {
-		matches, err := filepath.Glob(filepath.Join(*dist, pat))
-		if err != nil {
-			return err
-		}
-		if len(matches) == 0 {
-			return fmt.Errorf("no file matches %s", filepath.Join(*dist, pat))
-		}
-		for _, f := range matches {
-			if seen[f] {
-				continue
-			}
-			seen[f] = true
-			if err := attestOne(t, *dist, filepath.Base(f), repo); err != nil {
-				return err
-			}
-		}
-	}
 	return nil
-}
-
-func attestOne(t *tool, dist, name, repo string) error {
-	sum, err := fileSHA256(filepath.Join(dist, name))
-	if err != nil {
-		return err
-	}
-	// the attestation is made a moment before: the service may not list it yet. Each failure is printed; the verification below is never repeated.
-	for try := 1; ; try++ {
-		err = t.show(dist, nil, "gh", "attestation", "download", name, "-R", repo)
-		if err == nil {
-			break
-		}
-		if try == attestTries {
-			return fmt.Errorf("gh attestation download %s (%d tries): %w", name, try, err)
-		}
-		say.F(t.stderr, "attestation of %s not available yet (try %d of %d): %v\n", name, try, attestTries, err)
-		time.Sleep(attestWait)
-	}
-	bundle := name + ".intoto.jsonl"
-	if err := os.Rename(filepath.Join(dist, "sha256-"+sum+".jsonl"), filepath.Join(dist, bundle)); err != nil {
-		return fmt.Errorf("the attestation bundle of %s: %w", name, err)
-	}
-	if err := t.show(dist, nil, "gh", "attestation", "verify", name, "-R", repo, "--bundle", bundle, "--signer-workflow", repo+"/.github/workflows/release.yml"); err != nil {
-		return fmt.Errorf("gh attestation verify %s: %w", name, err)
-	}
-	return nil
-}
-
-func fileSHA256(path string) (string, error) {
-	f, err := os.Open(path) // #nosec G304 -- a file of the release directory
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = f.Close() }() // opened to read only: nothing to flush
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
