@@ -1,42 +1,54 @@
 # Verifying a release
 
-Every release (a tag `v*`) is built by [`.github/workflows/release.yml`](../.github/workflows/release.yml) on a GitHub-hosted runner, never by hand. The files, the image, the SBOM and their signatures are produced in that one run. Verify before you run: a release that fails any of these checks must not be used; report it as in [SECURITY.md](../SECURITY.md).
+Every release (a tag `v*`) is made on a GitHub-hosted runner, never by hand: [`.github/workflows/release.yml`](../.github/workflows/release.yml) builds the files and the images, and the shared workflow `release-program.yml` of [zystem/ci](https://github.com/zystem/ci) signs them, attests them, checks every signature and attestation, and publishes the release. **The signer of every signature and attestation is that shared workflow, not `release.yml`** (the certificate names `zystem/ci/.github/workflows/release-program.yml`; the attestation names `zystem/hsmgate` as the repository that was built). Verify before you run: a release that fails any of these checks must not be used; report it as in [SECURITY.md](../SECURITY.md).
 
-The assets of release `vX.Y.Z` (https://github.com/zystem/hsmgate/releases): `hsmgate-linux-amd64` (the binary), `hsmgate-linux-amd64-fips` (the same program built with the frozen Go cryptographic module, see below) with a `.sha256` file for each, `hsmgate-deploy.tar.gz` (the deployment files and the docs), `hsmgate.spdx.json` (the software bill of materials, SPDX), `hsmgate.openvex.json` (the VEX document: which known vulnerabilities do or do not affect the release), `hsmgate-setup-linux-amd64` (the terminal tool, with a `.sha256` file), the packages `hsmgate_X.Y.Z_amd64.deb`, `hsmgate-X.Y.Z-1.x86_64.rpm` and `hsmgate-X.Y.Z-x86_64.AppImage` ([installing-packages.md](installing-packages.md)), and a `*.sigstore.json` bundle for every file above except the `.sha256` files (verified with `cosign verify-blob`). **The build provenance attestation (`gh attestation verify`) covers the binaries, the three packages, the chart `hsmgate-X.Y.Z.tgz` and `hsmgate-deploy.tar.gz`; it does not cover the SBOM and the VEX document**, which carry the `cosign` signature only (their `gh attestation verify` says "Not Found", and that is expected). The images are `ghcr.io/zystem/hsmgate:vX.Y.Z` and `ghcr.io/zystem/hsmgate:vX.Y.Z-fips`.
+**Releases up to v0.13.0 were made by the earlier scheme** (each file signed on its own as `NAME.sigstore.json` by `release.yml`, `hsmgate.spdx.json` as the SBOM, `.sha256` files); the first release made by the shared workflow is the first tag after 2026-12-27. For an older release use the identity `zystem/hsmgate/.github/workflows/release.yml` and the `.sigstore.json` bundles in place of `SHA256SUMS` below.
+
+The assets of release `vX.Y.Z` (https://github.com/zystem/hsmgate/releases):
+
+- the files: `hsmgate-linux-amd64` (the binary), `hsmgate-linux-amd64-fips` (the same program built with the frozen Go cryptographic module, see below), `hsmgate-setup-linux-amd64` (the terminal tool), `hsmgate-deploy.tar.gz` (the deployment files and the docs), the chart `hsmgate-X.Y.Z.tgz`, the packages `hsmgate_X.Y.Z_amd64.deb`, `hsmgate-X.Y.Z-1.x86_64.rpm` and `hsmgate-X.Y.Z-x86_64.AppImage` ([installing-packages.md](installing-packages.md)), and `hsmgate.openvex.json` (the VEX document: which known vulnerabilities do or do not affect the release);
+- for each of them `NAME.intoto.jsonl`, the bundle of its build provenance attestation;
+- `hsmgate-vX.Y.Z.spdx.json`, the software bill of materials (SPDX, made from the source), which is attested for every file too (`--predicate-type https://spdx.dev/Document/v2.3`);
+- `SHA256SUMS` (the SHA-256 of every file above and of the SBOM) and `SHA256SUMS.sigstore.json`, its cosign signature (keyless).
+
+The images are `ghcr.io/zystem/hsmgate:vX.Y.Z` and `ghcr.io/zystem/hsmgate:vX.Y.Z-fips`, and the chart is `oci://ghcr.io/zystem/charts/hsmgate`; the digests of the three are in the notes of the release. Each has a cosign signature and a build provenance attestation in the registry.
 
 ## Integrity (the content is what was built)
 
 ```bash
-echo "$(cut -d' ' -f1 hsmgate-linux-amd64.sha256)  hsmgate-linux-amd64" | sha256sum -c -
+sha256sum -c --ignore-missing SHA256SUMS
 ```
 
-(The `.sha256` file names the path `dist/hsmgate-linux-amd64`, so `sha256sum -c` on it directly needs that path; the command above compares the hash only.)
+It prints `NAME: OK` for each file you downloaded. `SHA256SUMS` is itself signed (next section), so a list that was changed does not verify.
 
-## Authenticity and identity (who built it: this repository's release workflow)
+## Authenticity and identity (who built it: the release workflow)
 
-The signature is keyless (sigstore): the certificate names the workflow that signed, and a public log records it. The expected identity is the release workflow of `zystem/hsmgate` on a tag `v*`; the expected issuer is GitHub Actions.
+The signature is keyless (sigstore): the certificate names the workflow that signed, and a public log records it. The expected identity is the workflow `release-program.yml` of `zystem/ci`, running for `zystem/hsmgate`; the expected issuer is GitHub Actions.
 
 ```bash
 cosign verify-blob \
-  --bundle hsmgate-linux-amd64.sigstore.json \
-  --certificate-identity-regexp '^https://github.com/zystem/hsmgate/.github/workflows/release.yml@refs/tags/v' \
+  --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity-regexp '^https://github\.com/zystem/ci/\.github/workflows/release-program\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  hsmgate-linux-amd64
+  --certificate-github-workflow-repository zystem/hsmgate \
+  SHA256SUMS
 ```
 
-The same for every other file with its own bundle: `hsmgate-linux-amd64-fips`, `hsmgate-setup-linux-amd64`, the deb, the rpm, the AppImage, `hsmgate-X.Y.Z.tgz`, `hsmgate-deploy.tar.gz`, `hsmgate.spdx.json` (the SBOM) and `hsmgate.openvex.json` (the VEX document). The SBOM and the VEX document are checked **only** this way: the signature says that this release workflow made them, and there is no provenance attestation for them. The build provenance attestation (SLSA) of the other files says from which commit and workflow run the file was built:
+The build provenance attestation (SLSA) of each file says from which commit and workflow run it was built. With the bundle of the release (no network needed for the signature) or without it:
 
 ```bash
-gh attestation verify hsmgate-linux-amd64 -R zystem/hsmgate
+gh attestation verify hsmgate-linux-amd64 --repo zystem/hsmgate \
+  --signer-workflow zystem/ci/.github/workflows/release-program.yml \
+  --bundle hsmgate-linux-amd64.intoto.jsonl
+gh attestation verify hsmgate-linux-amd64 --repo zystem/hsmgate \
+  --signer-workflow zystem/ci/.github/workflows/release-program.yml \
+  --predicate-type https://spdx.dev/Document/v2.3
 ```
 
-**The attestation bundle is also a release asset**, next to each attested file as `NAME.intoto.jsonl` (the binaries, the three packages, the chart and the deploy archive; not the SBOM and the VEX document). The release job downloads the bundle, renames it, and verifies each file against it before it publishes (`go run ./tools/ci attestfiles`); a file that does not verify fails the release. A user can do the same offline:
+The second one checks the SBOM attestation. The release job runs both commands for every file before it publishes; a file that does not verify fails the release.
 
-```
-gh attestation verify hsmgate-linux-amd64 -R zystem/hsmgate --bundle hsmgate-linux-amd64.intoto.jsonl --signer-workflow zystem/hsmgate/.github/workflows/release.yml
-```
+The level claimed is SLSA Build L2: the files are made by the jobs of `release.yml`, and the shared workflow signs them as they were uploaded. **Not run**: all of this against a real release of hsmgate (the workflow was changed on 2026-12-27 and has not run on a tag yet; the first tag is the test). The same workflow made the releases of imagepin (v0.2.5, run on 2026-12-20, [its README](https://github.com/zystem/ci#readme)) and was verified there with these commands. The releases up to v0.13.0 have no `.intoto.jsonl`, which is why the OpenSSF Scorecard check Signed-Releases is 8 and not 10.
 
-The level claimed is SLSA Build L2. **Not run**: the bundles and this command on a real release (the first tag after 2026-12-16 is the test; the releases up to v0.13.0 have no `.intoto.jsonl`, which is why the OpenSSF Scorecard check Signed-Releases is 8 and not 10).
 
 Run on 2026-11-15 on the release v0.9.1: `cosign verify-blob` passed for all 10 files that have a bundle (the three binaries are among them, the three packages, the chart, the archive, the SBOM and the VEX document), `gh attestation verify` passed for the 8 files that have an attestation and answered "Not Found" for the SBOM and the VEX document, `cosign verify` and `gh attestation verify oci://` passed for both images and the chart. Not run: the same for an older release.
 
@@ -87,12 +99,13 @@ The key is also published on https://github.com/zystem.keys. The release assets 
 
 ## The Helm chart
 
-The chart is an OCI artifact, `oci://ghcr.io/zystem/charts/hsmgate`, with the number of the release (without the `v`); the same `.tgz` is among the assets of the release, with a `.sigstore.json` and a build provenance attestation. Signed as the images are (keyless, by the release workflow):
+The chart is an OCI artifact, `oci://ghcr.io/zystem/charts/hsmgate`, with the number of the release (without the `v`); the same `.tgz` is among the assets of the release, with a `.intoto.jsonl` bundle and a build provenance attestation. The chart in the registry is signed as the images are (keyless, by the release workflow):
 
 ```bash
 cosign verify ghcr.io/zystem/charts/hsmgate@sha256:<digest> \
-  --certificate-identity-regexp '^https://github.com/zystem/hsmgate/\.github/workflows/release\.yml@refs/tags/v' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  --certificate-identity-regexp '^https://github\.com/zystem/ci/\.github/workflows/release-program\.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-repository zystem/hsmgate
 helm pull oci://ghcr.io/zystem/charts/hsmgate --version X.Y.Z    # or: helm install … --version X.Y.Z
 ```
 
@@ -100,13 +113,15 @@ The digest is printed by `helm pull` (`Digest:`) and by `helm push` in the log o
 
 ## The image
 
-Use `cosign` 3 or later for the images: since cosign 3 the signature is stored as an OCI referrer in the new bundle format, which cosign 2 does not find ("no signatures found"). The blob bundles above verify with cosign 2.5 and 3.
+Use `cosign` 3 or later for the images: since cosign 3 the signature is stored as an OCI referrer in the new bundle format, which cosign 2 does not find ("no signatures found"). The bundle of `SHA256SUMS` above verifies with cosign 2.5 and 3.
 
 ```bash
 cosign verify ghcr.io/zystem/hsmgate@sha256:<digest> \
-  --certificate-identity-regexp '^https://github.com/zystem/hsmgate/.github/workflows/release.yml@refs/tags/v' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify oci://ghcr.io/zystem/hsmgate:vX.Y.Z -R zystem/hsmgate
+  --certificate-identity-regexp '^https://github\.com/zystem/ci/\.github/workflows/release-program\.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-repository zystem/hsmgate
+gh attestation verify oci://ghcr.io/zystem/hsmgate@sha256:<digest> --repo zystem/hsmgate \
+  --signer-workflow zystem/ci/.github/workflows/release-program.yml
 ```
 
 Run by the digest (`image: ghcr.io/zystem/hsmgate:vX.Y.Z@sha256:…`, as `deploy/docker/compose.yaml` does), not by a tag that can move. The digest of a release is in the log of its workflow run and in `docker buildx imagetools inspect`.

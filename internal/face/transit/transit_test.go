@@ -449,6 +449,10 @@ func TestSizeLimits(t *testing.T) {
 
 func TestKeyInfoHasABudgetAndConcurrencyIsBounded(t *testing.T) {
 	r := newRig(t, nil)
+	// the budget counts in the minutes of the wall clock: a loop that crosses a minute would start a new count and see no refusal
+	if left := time.Minute - time.Duration(time.Now().UnixNano()%int64(time.Minute)); left < 5*time.Second {
+		time.Sleep(left + 50*time.Millisecond)
+	}
 	n429 := 0
 	for i := 0; i < policy.MetaPerMinute+5; i++ {
 		if st, _, _ := r.call("openbao", "GET", "/v1/transit/keys/bao-seal", nil); st == 429 {

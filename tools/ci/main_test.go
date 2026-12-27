@@ -99,7 +99,7 @@ func TestRealMainCodes(t *testing.T) {
 	if got := realMain([]string{"dco"}, f.tool); got != 1 || !strings.Contains(f.errs.String(), "BASE must be set") {
 		t.Fatalf("an empty setting must stop the program: %d %q", got, f.errs.String())
 	}
-	if len(commands) != 17 {
+	if len(commands) != 15 {
 		t.Fatalf("commands: %d", len(commands))
 	}
 }
@@ -653,13 +653,10 @@ func TestReleasepkg(t *testing.T) {
 	if strings.Join(f.calls[0].env, " ") != "BUILD_DIR=build DIST_DIR=dist" {
 		t.Fatalf("env %v", f.calls[0].env)
 	}
-	sum := sha256.Sum256([]byte("program hsmgate-fips"))
-	want := hex.EncodeToString(sum[:]) + "  dist/hsmgate-linux-amd64-fips\n"
-	if b, _ := os.ReadFile("dist/hsmgate-linux-amd64-fips.sha256"); string(b) != want {
-		t.Fatalf("sha256 file %q, want %q", b, want)
-	}
-	if b, err := os.ReadFile("dist/hsmgate-setup-linux-amd64.sha256"); err != nil || !strings.HasSuffix(string(b), "  dist/hsmgate-setup-linux-amd64\n") {
-		t.Fatalf("setup sha256 %q %v", b, err)
+	for _, n := range []string{"hsmgate-linux-amd64-fips.sha256", "hsmgate-setup-linux-amd64.sha256"} {
+		if _, err := os.Stat("dist/" + n); err == nil {
+			t.Fatalf("%s: the checksums are in SHA256SUMS of the release workflow, not in files of ours", n)
+		}
 	}
 	if info, _ := os.Stat("dist/hsmgate-linux-amd64"); info.Mode().Perm() != 0o755 {
 		t.Fatalf("mode %v", info.Mode())
@@ -697,34 +694,6 @@ func TestReleasepkg(t *testing.T) {
 	}
 }
 
-func TestSignfiles(t *testing.T) {
-	dist := t.TempDir()
-	for _, n := range []string{"hsmgate-linux-amd64", "hsmgate-linux-amd64-fips", "hsmgate-setup-linux-amd64", "hsmgate_1_amd64.deb", "hsmgate-1.x86_64.rpm",
-		"hsmgate-1-x86_64.AppImage", "hsmgate-deploy.tar.gz", "hsmgate-1.2.3.tgz", "hsmgate.spdx.json", "hsmgate.openvex.json", "hsmgate-linux-amd64.sha256"} {
-		_ = os.WriteFile(filepath.Join(dist, n), []byte("x"), 0o600)
-	}
-	f := newFake(t)
-	if err := signfiles(f.tool, []string{"-dist", dist}); err != nil {
-		t.Fatal(err)
-	}
-	if len(f.calls) != 10 {
-		t.Fatalf("10 files are signed (not the .sha256), got %d: %q", len(f.calls), f.names())
-	}
-	c := f.calls[3]
-	if c.name != "cosign" || c.args[0] != "sign-blob" || c.args[3] != c.args[4]+".sigstore.json" && c.args[3] != filepath.Join(dist, "hsmgate-linux-amd64")+".sigstore.json" {
-		t.Logf("call %+v", c)
-	}
-	_ = os.Remove(filepath.Join(dist, "hsmgate-1.x86_64.rpm"))
-	if err := signfiles(f.tool, []string{"-dist", dist}); err == nil || !strings.Contains(err.Error(), "no file matches") {
-		t.Fatalf("a missing kind of file: %v", err)
-	}
-	f.onRun = func(c call) error { return errors.New("denied") }
-	_ = os.WriteFile(filepath.Join(dist, "hsmgate-1.x86_64.rpm"), []byte("x"), 0o600)
-	if err := signfiles(f.tool, []string{"-dist", dist}); err == nil || !strings.Contains(err.Error(), "cosign sign-blob") {
-		t.Fatalf("cosign failing: %v", err)
-	}
-}
-
 func TestChartpush(t *testing.T) {
 	dir := t.TempDir()
 	out := filepath.Join(dir, "output")
@@ -748,8 +717,7 @@ func TestChartpush(t *testing.T) {
 	if err := chartpush(f.tool, []string{"-dist", "dist"}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"helm registry login ghcr.io -u me --password-stdin", "helm push dist/hsmgate-1.2.3.tgz oci://ghcr.io/owner/charts",
-		"cosign sign --yes ghcr.io/owner/charts/hsmgate@" + d}
+	want := []string{"helm registry login ghcr.io -u me --password-stdin", "helm push dist/hsmgate-1.2.3.tgz oci://ghcr.io/owner/charts"}
 	if got := f.names(); strings.Join(got, ";") != strings.Join(want, ";") {
 		t.Fatalf("calls:\n%q\nwant\n%q", got, want)
 	}
@@ -794,74 +762,5 @@ func TestAppendToAndFirstLines(t *testing.T) {
 	}
 	if got := firstLines("1\n2", 5); got != "1\n2" {
 		t.Fatalf("%q", got)
-	}
-}
-
-func TestAttestfilesDownloadsRenamesAndVerifies(t *testing.T) {
-	attestWait = 0
-	dist := t.TempDir()
-	for _, n := range []string{"hsmgate-linux-amd64", "hsmgate-linux-amd64-fips", "hsmgate-setup-linux-amd64", "hsmgate_1_amd64.deb", "hsmgate-1.x86_64.rpm",
-		"hsmgate-1-x86_64.AppImage", "hsmgate-deploy.tar.gz", "hsmgate-1.2.3.tgz", "hsmgate.spdx.json", "hsmgate.openvex.json"} {
-		_ = os.WriteFile(filepath.Join(dist, n), []byte("x"), 0o600)
-	}
-	f := newFake(t)
-	if err := attestfiles(f.tool, []string{"-dist", dist}); err == nil || !strings.Contains(err.Error(), "GITHUB_REPOSITORY must be set") {
-		t.Fatalf("an empty setting must stop the program: %v", err)
-	}
-	f.env["GITHUB_REPOSITORY"] = "o/r"
-	const digestOfX = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881" // sha256 of "x"
-	f.onRun = func(c call) error {
-		if c.args[1] == "download" { // gh writes the bundle next to the file, named after the digest
-			return os.WriteFile(filepath.Join(c.dir, "sha256-"+digestOfX+".jsonl"), []byte("{}"), 0o600)
-		}
-		return nil
-	}
-	if err := attestfiles(f.tool, []string{"-dist", dist}); err != nil {
-		t.Fatal(err)
-	}
-	if len(f.calls) != 16 { // 8 files: download and verify each; not the SBOM and the VEX document
-		t.Fatalf("calls: %q", f.names())
-	}
-	if _, err := os.Stat(filepath.Join(dist, "hsmgate-linux-amd64.intoto.jsonl")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(dist, "hsmgate.spdx.json.intoto.jsonl")); err == nil {
-		t.Fatal("the SBOM has no provenance bundle")
-	}
-	v := f.calls[1]
-	if v.dir != dist || v.name != "gh" || strings.Join(v.args[:3], " ") != "attestation verify hsmgate-linux-amd64" ||
-		!strings.Contains(strings.Join(v.args, " "), "--signer-workflow o/r/.github/workflows/release.yml") {
-		t.Fatalf("verify call %+v", v)
-	}
-	f.onRun = func(c call) error {
-		if c.args[1] == "verify" {
-			return errors.New("no")
-		}
-		return os.WriteFile(filepath.Join(c.dir, "sha256-"+digestOfX+".jsonl"), []byte("{}"), 0o600)
-	}
-	if err := attestfiles(f.tool, []string{"-dist", dist}); err == nil || !strings.Contains(err.Error(), "gh attestation verify") {
-		t.Fatalf("a failed verification must fail the release: %v", err)
-	}
-	f.onRun = func(c call) error { return nil } // gh wrote nothing
-	if err := attestfiles(f.tool, []string{"-dist", dist}); err == nil || !strings.Contains(err.Error(), "attestation bundle") {
-		t.Fatalf("no bundle: %v", err)
-	}
-}
-
-func TestAttestfilesRetriesTheDownloadOnly(t *testing.T) {
-	attestWait = 0
-	dist := t.TempDir()
-	for _, n := range []string{"hsmgate-linux-amd64", "hsmgate-linux-amd64-fips", "hsmgate-setup-linux-amd64", "hsmgate_1_amd64.deb", "hsmgate-1.x86_64.rpm",
-		"hsmgate-1-x86_64.AppImage", "hsmgate-deploy.tar.gz", "hsmgate-1.2.3.tgz"} {
-		_ = os.WriteFile(filepath.Join(dist, n), []byte("x"), 0o600)
-	}
-	f := newFake(t)
-	f.env["GITHUB_REPOSITORY"] = "o/r"
-	f.onRun = func(c call) error { return errors.New("not found") }
-	if err := attestfiles(f.tool, []string{"-dist", dist}); err == nil || !strings.Contains(err.Error(), "5 tries") {
-		t.Fatalf("a download that never works: %v", err)
-	}
-	if len(f.calls) != attestTries || !strings.Contains(f.errs.String(), "not available yet") {
-		t.Fatalf("calls %d, stderr %q", len(f.calls), f.errs.String())
 	}
 }

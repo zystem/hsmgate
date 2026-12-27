@@ -15,11 +15,9 @@
 //	tee             runs a command with its output on the screen and in a file; the command's exit status is kept
 //	soaksummary     the end of the soak log, for the job summary
 //	soakissue       opens an issue when a scheduled soak run failed
-//	releasepkg      the files of a release: copies, SHA-256 files, the deploy archive, the deb/rpm/AppImage, the chart
-//	signfiles       cosign sign-blob of every file of a release
+//	releasepkg      the files of a release: copies, the deploy archive, the deb/rpm/AppImage, the chart
 //	fuzz            runs every FuzzXxx of the module for a time each and writes the verdict as JUnit XML
-//	attestfiles     downloads the build provenance of each release file as NAME.intoto.jsonl and verifies it
-//	chartpush       pushes the chart to ghcr.io, signs it, and writes its digest to GITHUB_OUTPUT
+//	chartpush       pushes the chart to ghcr.io and writes its digest to GITHUB_OUTPUT
 //
 // What Go can do itself it does (files, hashes, archives, ELF headers, HTTP, build information); only what it cannot runs as a program (go, git, docker,
 // helm, cosign, gh, apt-get), always with an argument list and never through a shell. Where a setting must not be empty, the program stops with a message.
@@ -140,10 +138,8 @@ var commands = map[string]func(*tool, []string) error{
 	"soaksummary":  soaksummary,
 	"soakissue":    soakissue,
 	"releasepkg":   releasepkg,
-	"signfiles":    signfiles,
 	"chartpush":    chartpush,
 	"fuzz":         fuzz,
-	"attestfiles":  attestfiles,
 }
 
 func usage(t *tool) {

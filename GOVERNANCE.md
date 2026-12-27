@@ -29,7 +29,7 @@ The project must be able to create and close issues, accept changes and release 
 |---|---|---|
 | create and close issues, label and answer | write access | either |
 | review and merge a pull request | write access; the checks pass (the ruleset on `main`) | either |
-| make a release | write access to push a tag; the steps in [docs/releasing.md](docs/releasing.md); the workflow `release.yml` signs the files with its own identity and publishes the image with the token of the run | either; the tag is signed with the key of whoever makes it |
+| make a release | write access to push a tag; the steps in [docs/releasing.md](docs/releasing.md); the workflow `release.yml` builds the files and the images, and the shared workflow `release-program.yml` of zystem/ci signs them with its own identity and publishes the release, with the token of the run | either; the tag is signed with the key of whoever makes it |
 | update the dependencies | Dependabot opens the pull requests; merge them | either |
 | change the settings of the repository, the rulesets, the security settings, the package, give or take access | admin | the owner only (a personal repository has no role between write and owner) |
 | read private vulnerability reports | admin or security manager | the owner only; see [SECURITY.md](SECURITY.md) for what is done when the owner is away |
