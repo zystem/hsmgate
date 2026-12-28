@@ -99,12 +99,12 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7KC9/qbsWxk9Uhvxkzbp0bP8tr60UZM7a+DdjtddsN
 ```bash
 cat > allowed_signers <<'EOF'
 10708003+zystem@users.noreply.github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHPp5WWSw0xFjlzPEtln90NY8dc7MUvkun/14yTINPM/
-* ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7KC9/qbsWxk9Uhvxkzbp0bP8tr60UZM7a+DdjtddsN
+* namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7KC9/qbsWxk9Uhvxkzbp0bP8tr60UZM7a+DdjtddsN
 EOF
 git -c gpg.ssh.allowedSignersFile=allowed_signers tag -v vX.Y.Z
 ```
 
-The `*` in the second line means that any name or address is accepted for that key: the check says the tag was signed by the holder of that key, and the key is the identity. No tag has been signed with the second key yet, so this check with it is **not run**; the first tag of hers is to be verified before it is relied on.
+The `*` in the second line means that any name or address is accepted for that key: the check says the tag was signed by the holder of that key, and the key is the identity. `namespaces="git"` limits the key to signatures made for Git (a tag or a commit): it is not accepted for a file signed with `ssh-keygen -Y sign` for another purpose. No tag has been signed with the second key yet, so this check with it is **not run**; the first tag of hers is to be verified before it is relied on.
 
 The key is also published on https://github.com/zystem.keys. The release assets are verified as above, independently of the tag.
 
