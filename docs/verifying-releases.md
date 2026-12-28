@@ -88,12 +88,23 @@ From v0.4.1 on, the tag `vX.Y.Z` is an annotated tag signed with an SSH key by t
 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHPp5WWSw0xFjlzPEtln90NY8dc7MUvkun/14yTINPM/
 ```
 
-(fingerprint `SHA256:lW4afK66UsIcTD4xXiwz2vutEsLvEYqYk+pTx+MuPHo`). To check a tag:
+(fingerprint `SHA256:lW4afK66UsIcTD4xXiwz2vutEsLvEYqYk+pTx+MuPHo`), and the key of `Juliesergienko`, the second maintainer, is
+
+```
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7KC9/qbsWxk9Uhvxkzbp0bP8tr60UZM7a+DdjtddsN
+```
+
+(fingerprint `SHA256:CJ6sDaGpNVxXxgfEprcfe2dzmDGtEaJmmhc2vsnVSgU`). To check a tag:
 
 ```bash
-echo "10708003+zystem@users.noreply.github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHPp5WWSw0xFjlzPEtln90NY8dc7MUvkun/14yTINPM/" > allowed_signers
+cat > allowed_signers <<'EOF'
+10708003+zystem@users.noreply.github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHPp5WWSw0xFjlzPEtln90NY8dc7MUvkun/14yTINPM/
+* ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7KC9/qbsWxk9Uhvxkzbp0bP8tr60UZM7a+DdjtddsN
+EOF
 git -c gpg.ssh.allowedSignersFile=allowed_signers tag -v vX.Y.Z
 ```
+
+The `*` in the second line means that any name or address is accepted for that key: the check says the tag was signed by the holder of that key, and the key is the identity. No tag has been signed with the second key yet, so this check with it is **not run**; the first tag of hers is to be verified before it is relied on.
 
 The key is also published on https://github.com/zystem.keys. The release assets are verified as above, independently of the tag.
 
