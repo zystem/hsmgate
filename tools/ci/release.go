@@ -53,40 +53,7 @@ func tarGz(out string, names []string) error {
 			if err != nil {
 				return err
 			}
-			info, err := d.Info()
-			if err != nil {
-				return err
-			}
-			link := ""
-			if info.Mode()&os.ModeSymlink != 0 {
-				if link, err = os.Readlink(p); err != nil {
-					return err
-				}
-			} else if !info.Mode().IsRegular() && !info.IsDir() {
-				return nil
-			}
-			h, err := tar.FileInfoHeader(info, link)
-			if err != nil {
-				return err
-			}
-			h.Name = filepath.ToSlash(p)
-			if info.IsDir() {
-				h.Name += "/"
-			}
-			h.Uid, h.Gid, h.Uname, h.Gname = 0, 0, "", ""
-			if err := tw.WriteHeader(h); err != nil {
-				return err
-			}
-			if !info.Mode().IsRegular() {
-				return nil
-			}
-			in, err := os.Open(p) // #nosec G304,G122 -- the files of the repository
-			if err != nil {
-				return err
-			}
-			defer func() { _ = in.Close() }() // opened to read only: nothing to flush
-			_, err = io.Copy(tw, in)
-			return err
+			return tarEntry(tw, p, d)
 		})
 		if err != nil {
 			return err
@@ -99,6 +66,44 @@ func tarGz(out string, names []string) error {
 		return err
 	}
 	return f.Close()
+}
+
+// tarEntry writes one directory entry of the walk: its header, and the bytes of a regular file. Anything that is not a file, a directory or a link is left out.
+func tarEntry(tw *tar.Writer, p string, d fs.DirEntry) error {
+	info, err := d.Info()
+	if err != nil {
+		return err
+	}
+	link := ""
+	if info.Mode()&os.ModeSymlink != 0 {
+		if link, err = os.Readlink(p); err != nil {
+			return err
+		}
+	} else if !info.Mode().IsRegular() && !info.IsDir() {
+		return nil
+	}
+	h, err := tar.FileInfoHeader(info, link)
+	if err != nil {
+		return err
+	}
+	h.Name = filepath.ToSlash(p)
+	if info.IsDir() {
+		h.Name += "/"
+	}
+	h.Uid, h.Gid, h.Uname, h.Gname = 0, 0, "", ""
+	if err := tw.WriteHeader(h); err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	in, err := os.Open(p) // #nosec G304,G122 -- the files of the repository
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }() // opened to read only: nothing to flush
+	_, err = io.Copy(tw, in)
+	return err
 }
 
 // releasepkg: ci releasepkg, with TAG (v1.2.3) in the environment; reads build/ and writes dist/

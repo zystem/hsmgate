@@ -707,6 +707,17 @@ func installBinary(src, dst string) error {
 }
 
 func (n node) install() error {
+	if err := n.installFiles(); err != nil {
+		return err
+	}
+	if err := n.startUnits(); err != nil {
+		return err
+	}
+	return n.checkInstalled()
+}
+
+// installFiles makes the directory of the test with the two programs, the certificates, the key (a file one when there is no card) and the configuration.
+func (n node) installFiles() error {
 	hsmgateBin, pluginBin := os.Getenv("HSMGATE_BIN"), os.Getenv("PLUGIN_BIN")
 	if hsmgateBin == "" {
 		return errors.New("HSMGATE_BIN must be set (the path of the hsmgate binary)")
@@ -735,9 +746,11 @@ func (n node) install() error {
 			return err
 		}
 	}
-	if err := n.writeConfig(1); err != nil {
-		return err
-	}
+	return n.writeConfig(1)
+}
+
+// startUnits writes the two systemd units and starts hsmgate first, then the plug-in.
+func (n node) startUnits() error {
 	hs, pl := units(n.s)
 	if err := writeFile(filepath.Join(n.s.unitDir, "hsmgate-test.service"), hs, 0o644); err != nil {
 		return err
@@ -756,6 +769,11 @@ func (n node) install() error {
 		return err
 	}
 	time.Sleep(3 * time.Second)
+	return nil
+}
+
+// checkInstalled shows the units, checks the plug-in socket and that hsmgate answers the plug-in's client certificate.
+func (n node) checkInstalled() error {
 	say("units")
 	_ = systemctl("is-active", "hsmgate-test", "vkk-test")
 	info, err := os.Stat(n.s.sock())
@@ -1068,6 +1086,22 @@ func (n node) disable() error {
 	if _, err := os.Stat(dropInPath); err != nil {
 		fmt.Println("(drop-in not there)")
 	}
+	if err := n.leaveProvider(); err != nil {
+		return err
+	}
+	if err := n.removeProviderConfig(); err != nil {
+		return err
+	}
+	if err := n.stopUnits(); err != nil {
+		return err
+	}
+	_, _ = kubectl("delete", "namespace", "kms-test", "--ignore-not-found")
+	fmt.Printf("done; %s is left for you to remove\n", n.s.dir)
+	return nil
+}
+
+// leaveProvider puts the identity first, restarts k3s and rewrites every Secret, so that none stays under the provider.
+func (n node) leaveProvider() error {
 	if err := n.writeEncConfig("identity-first"); err != nil {
 		return err
 	}
@@ -1082,9 +1116,12 @@ func (n node) disable() error {
 	if err != nil {
 		return err
 	}
-	if _, err := kubectlOut([]byte(all), "replace", "-f", "-"); err != nil {
-		return err
-	}
+	_, err = kubectlOut([]byte(all), "replace", "-f", "-")
+	return err
+}
+
+// removeProviderConfig removes the drop-in and the encryption configuration, restarts k3s and shows the nodes.
+func (n node) removeProviderConfig() error {
 	for _, p := range []string{dropInPath, encConfigPath} {
 		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 			return err
@@ -1096,9 +1133,11 @@ func (n node) disable() error {
 	if err := n.waitAPI(); err != nil {
 		return err
 	}
-	if err := showKubectl("get", "nodes"); err != nil {
-		return err
-	}
+	return showKubectl("get", "nodes")
+}
+
+// stopUnits stops and removes the two units of the test.
+func (n node) stopUnits() error {
 	say("stopping the units")
 	if err := systemctl("disable", "--now", "vkk-test", "hsmgate-test"); err != nil {
 		return err
@@ -1108,12 +1147,7 @@ func (n node) disable() error {
 			return err
 		}
 	}
-	if err := systemctl("daemon-reload"); err != nil {
-		return err
-	}
-	_, _ = kubectl("delete", "namespace", "kms-test", "--ignore-not-found")
-	fmt.Printf("done; %s is left for you to remove\n", n.s.dir)
-	return nil
+	return systemctl("daemon-reload")
 }
 
 var steps = map[string]func(node) error{

@@ -407,6 +407,45 @@ func (h *harness) reader() (sample, error) {
 	return s, nil
 }
 
+// driveState is what the sampling loop of drive keeps between two samples.
+type driveState struct {
+	reloads, reloadFails   int
+	nextReload             time.Time
+	savedStart, cpuStarted bool
+}
+
+// reloadIfDue swaps the configuration (A and B in turn) and sends SIGHUP when it is time to; a reload that could not be sent is counted.
+func (h *harness) reloadIfDue(st *driveState) {
+	if h.o.reloadEvery <= 0 || !time.Now().After(st.nextReload) {
+		return
+	}
+	src := h.cfgB
+	if st.reloads%2 == 1 {
+		src = h.cfgA
+	}
+	if err := copyFile(src, h.cfg); err == nil && h.proc.Process.Signal(syscall.SIGHUP) == nil {
+		st.reloads++
+	} else {
+		st.reloadFails++
+	}
+	st.nextReload = time.Now().Add(h.o.reloadEvery)
+}
+
+// profilesIfDue saves the heap profile at the end of the warm-up and starts the CPU profile in the middle of a run of two minutes or more.
+func (h *harness) profilesIfDue(st *driveState, warm time.Duration) {
+	o := h.o
+	since := time.Since(h.start)
+	if !st.savedStart && since >= warm {
+		h.save("heap-start.pb.gz", "/debug/pprof/heap?gc=1")
+		st.savedStart = true
+	}
+	if !st.cpuStarted && since >= o.duration/2 && o.duration >= 2*time.Minute {
+		st.cpuStarted = true
+		secs := int(math.Min(30, o.duration.Seconds()/10))
+		go h.save("cpu-middle.pb.gz", "/debug/pprof/profile?seconds="+strconv.Itoa(secs))
+	}
+}
+
 // drive runs the load for the duration, reloading and sampling, and returns the reasons the run failed (none: it passed).
 func (h *harness) drive() []string {
 	o := h.o
@@ -423,9 +462,7 @@ func (h *harness) drive() []string {
 	sf := createResults(filepath.Join(o.out, "samples.jsonl"))
 	defer sf.close()
 	warm := time.Duration(float64(o.duration) * o.warmup)
-	savedStart, cpuStarted := false, false
-	reloads, reloadFails := 0, 0
-	nextReload := time.Now().Add(o.reloadEvery)
+	st := &driveState{nextReload: time.Now().Add(o.reloadEvery)}
 	tick := time.NewTicker(o.sampleEvery)
 	defer tick.Stop()
 loop:
@@ -435,18 +472,7 @@ loop:
 			break loop
 		case <-tick.C:
 		}
-		if o.reloadEvery > 0 && time.Now().After(nextReload) {
-			src := h.cfgB
-			if reloads%2 == 1 {
-				src = h.cfgA
-			}
-			if err := copyFile(src, h.cfg); err == nil && h.proc.Process.Signal(syscall.SIGHUP) == nil {
-				reloads++
-			} else {
-				reloadFails++
-			}
-			nextReload = time.Now().Add(o.reloadEvery)
-		}
+		h.reloadIfDue(st)
 		s, err := h.reader()
 		if err != nil {
 			fails = append(fails, "reading the metrics: "+err.Error())
@@ -455,17 +481,8 @@ loop:
 		samples = append(samples, s)
 		b, _ := json.Marshal(s)
 		sf.line(b)
-		fmt.Printf("t=%4.0fs rounds=%-8d errors=%-4d goroutines=%-4.0f heap=%6.1fMiB rss=%6.1fMiB fds=%-3.0f reloads=%d\n", s.T, s.Rounds, s.Errors, s.Goroutines, s.HeapAlloc/(1<<20), s.Resident/(1<<20), s.FDs, reloads)
-		since := time.Since(h.start)
-		if !savedStart && since >= warm {
-			h.save("heap-start.pb.gz", "/debug/pprof/heap?gc=1")
-			savedStart = true
-		}
-		if !cpuStarted && since >= o.duration/2 && o.duration >= 2*time.Minute {
-			cpuStarted = true
-			secs := int(math.Min(30, o.duration.Seconds()/10))
-			go h.save("cpu-middle.pb.gz", "/debug/pprof/profile?seconds="+strconv.Itoa(secs))
-		}
+		fmt.Printf("t=%4.0fs rounds=%-8d errors=%-4d goroutines=%-4.0f heap=%6.1fMiB rss=%6.1fMiB fds=%-3.0f reloads=%d\n", s.T, s.Rounds, s.Errors, s.Goroutines, s.HeapAlloc/(1<<20), s.Resident/(1<<20), s.FDs, st.reloads)
+		h.profilesIfDue(st, warm)
 	}
 	cancel()
 	wg.Wait()
@@ -477,10 +494,10 @@ loop:
 	h.save("heap-end.pb.gz", "/debug/pprof/heap?gc=1")
 	h.save("goroutines-end.txt", "/debug/pprof/goroutine?debug=2")
 	h.heapDiff()
-	if reloadFails > 0 {
-		fails = append(fails, fmt.Sprintf("%d reloads could not be sent", reloadFails))
+	if st.reloadFails > 0 {
+		fails = append(fails, fmt.Sprintf("%d reloads could not be sent", st.reloadFails))
 	}
-	fmt.Printf("\n%d rounds, %d errors, %d reloads in %s\n", h.rounds.Load(), h.errs.Load(), reloads, time.Since(h.start).Round(time.Second))
+	fmt.Printf("\n%d rounds, %d errors, %d reloads in %s\n", h.rounds.Load(), h.errs.Load(), st.reloads, time.Since(h.start).Round(time.Second))
 	return append(fails, h.judge(samples)...)
 }
 
@@ -528,19 +545,11 @@ func col(ss []sample, f func(sample) float64) []float64 {
 // judge compares the middle third of the measured part (after the warm-up) with the last third: what keeps growing is a leak; what only moved is noise.
 func (h *harness) judge(samples []sample) []string {
 	o := h.o
-	var fails []string
 	rounds, errs := h.rounds.Load(), h.errs.Load()
 	if rounds == 0 {
 		return []string{"no round was made"}
 	}
-	if rate := float64(errs) / float64(rounds); rate > o.maxErrRate {
-		fails = append(fails, fmt.Sprintf("%d of %d rounds failed (%.4f%%, the limit is %.4f%%)", errs, rounds, 100*rate, 100*o.maxErrRate))
-		h.mu.Lock()
-		for m, n := range h.errMsg {
-			fails = append(fails, fmt.Sprintf("    %d x %s", n, m))
-		}
-		h.mu.Unlock()
-	}
+	fails := h.errorRateFails(rounds, errs)
 	var measured []sample
 	for _, s := range samples {
 		if s.T >= o.duration.Seconds()*o.warmup {
@@ -550,29 +559,61 @@ func (h *harness) judge(samples []sample) []string {
 	if len(measured) < 6 {
 		return append(fails, "too few samples in the measured part to judge a trend: run longer or sample more often")
 	}
+	fails = append(fails, h.trendFails(measured)...)
+	return append(fails, h.latencyFails()...)
+}
+
+// errorRateFails is the failure when the share of failed rounds is over the limit, with each error text and how many times it came.
+func (h *harness) errorRateFails(rounds, errs uint64) []string {
+	rate := float64(errs) / float64(rounds)
+	if rate <= h.o.maxErrRate {
+		return nil
+	}
+	fails := []string{fmt.Sprintf("%d of %d rounds failed (%.4f%%, the limit is %.4f%%)", errs, rounds, 100*rate, 100*h.o.maxErrRate)}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for m, n := range h.errMsg {
+		fails = append(fails, fmt.Sprintf("    %d x %s", n, m))
+	}
+	return fails
+}
+
+// trend prints the growth of one measure between the middle and the last third, and returns a failure when it is over the limit.
+func (h *harness) trend(mid, last []sample, name string, get func(sample) float64, limitAbs float64, pct bool, unit float64, unitName string) []string {
+	a, b := median(col(mid, get)), median(col(last, get))
+	growth := (b - a) / unit
+	rel := 0.0
+	if a > 0 {
+		rel = 100 * (b - a) / a
+	}
+	fmt.Printf("  %-11s middle %10.1f  end %10.1f  growth %+8.1f %s (%+.1f%%)\n", name, a/unit, b/unit, growth, unitName, rel)
+	if growth > limitAbs && (!pct || rel > h.o.maxGrowthPct) {
+		return []string{fmt.Sprintf("%s grew by %.1f %s (%.1f%%) between the middle and the end of the measured part; the limit is %.1f %s", name, growth, unitName, rel, limitAbs, unitName)}
+	}
+	return nil
+}
+
+// trendFails judges goroutines, open descriptors, the live heap and the resident memory.
+func (h *harness) trendFails(measured []sample) []string {
+	o := h.o
 	third := len(measured) / 3
 	mid, last := measured[third:2*third], measured[len(measured)-third:]
-	check := func(name string, get func(sample) float64, limitAbs float64, pct bool, unit float64, unitName string) {
-		a, b := median(col(mid, get)), median(col(last, get))
-		growth := (b - a) / unit
-		rel := 0.0
-		if a > 0 {
-			rel = 100 * (b - a) / a
-		}
-		fmt.Printf("  %-11s middle %10.1f  end %10.1f  growth %+8.1f %s (%+.1f%%)\n", name, a/unit, b/unit, growth, unitName, rel)
-		if growth > limitAbs && (!pct || rel > o.maxGrowthPct) {
-			fails = append(fails, fmt.Sprintf("%s grew by %.1f %s (%.1f%%) between the middle and the end of the measured part; the limit is %.1f %s", name, growth, unitName, rel, limitAbs, unitName))
-		}
-	}
 	fmt.Println("\ntrends (median of the middle third, median of the last third of the measured part):")
-	check("goroutines", func(s sample) float64 { return s.Goroutines }, o.maxGoroutines, false, 1, "")
-	check("open fds", func(s sample) float64 { return s.FDs }, o.maxFDs, false, 1, "")
-	check("live heap", func(s sample) float64 { return s.HeapAlloc }, o.maxHeapMiB, true, 1<<20, "MiB")
-	check("resident", func(s sample) float64 { return s.Resident }, o.maxRSSMiB, true, 1<<20, "MiB")
-	// latency: a slow creep shows in the median
+	var fails []string
+	fails = append(fails, h.trend(mid, last, "goroutines", func(s sample) float64 { return s.Goroutines }, o.maxGoroutines, false, 1, "")...)
+	fails = append(fails, h.trend(mid, last, "open fds", func(s sample) float64 { return s.FDs }, o.maxFDs, false, 1, "")...)
+	fails = append(fails, h.trend(mid, last, "live heap", func(s sample) float64 { return s.HeapAlloc }, o.maxHeapMiB, true, 1<<20, "MiB")...)
+	fails = append(fails, h.trend(mid, last, "resident", func(s sample) float64 { return s.Resident }, o.maxRSSMiB, true, 1<<20, "MiB")...)
+	return fails
+}
+
+// latencyFails judges the median latency of each face: a slow creep shows in the median.
+func (h *harness) latencyFails() []string {
+	o := h.o
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	t0 := o.duration.Seconds()
+	var fails []string
 	for _, f := range h.faces {
 		var a, b []float64
 		for _, l := range h.lat[f.name()] {

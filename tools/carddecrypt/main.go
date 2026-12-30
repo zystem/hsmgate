@@ -95,7 +95,24 @@ clients:
 		fail("%v", err)
 	}
 
-	errLog, err := os.Create(filepath.Join(t, "err.log"))
+	srv, errLog := startService(bin, cfg, filepath.Join(t, "err.log"))
+	defer func() { _ = srv.Process.Kill(); _, _ = srv.Process.Wait() }()
+	up := waitListening(port)
+	logged, _ := os.ReadFile(errLog)
+	fmt.Print(string(logged))
+	if !up {
+		fail("the service did not listen on port %s", port)
+	}
+
+	ct, plain, ctx := encryptOnce(port)
+	decryptOnCard(port, ct, plain, ctx)
+	wrongContextFails(port, ct)
+	printAudit(audit)
+}
+
+// startService starts the service built above, with its standard error in a file; it returns the process and the path of that file.
+func startService(bin, cfg, errPath string) (*exec.Cmd, string) {
+	errLog, err := os.Create(errPath) // #nosec G304 -- a file in the temporary directory made above
 	if err != nil {
 		fail("%v", err)
 	}
@@ -104,24 +121,24 @@ clients:
 	if err := srv.Start(); err != nil {
 		fail("start: %v", err)
 	}
-	defer func() { _ = srv.Process.Kill(); _, _ = srv.Process.Wait() }()
-	up := false
-	for i := 0; i < 100 && !up; i++ { // up to 20 s: a card takes its time to open
+	return srv, errLog.Name()
+}
+
+// waitListening waits up to 20 s for the port to accept a connection: a card takes its time to open.
+func waitListening(port string) bool {
+	for i := 0; i < 100; i++ {
 		if c, err := net.DialTimeout("tcp", "127.0.0.1:"+port, time.Second); err == nil {
 			_ = c.Close() // the error that made us stop is the one to report
-			up = true
-		} else {
-			time.Sleep(200 * time.Millisecond)
+			return true
 		}
+		time.Sleep(200 * time.Millisecond)
 	}
-	logged, _ := os.ReadFile(errLog.Name())
-	fmt.Print(string(logged))
-	if !up {
-		fail("the service did not listen on port %s", port)
-	}
+	return false
+}
 
-	b64 := base64.StdEncoding.EncodeToString
-	ctx, plain := b64([]byte("cinim/dek/v1|t1")), b64([]byte("0123456789abcdef"))
+// encryptOnce seals a short text under the context and returns the ciphertext, the plaintext and the context (both in base64).
+func encryptOnce(port string) (ct, plain, ctx string) {
+	ctx, plain = b64([]byte("cinim/dek/v1|t1")), b64([]byte("0123456789abcdef"))
 	code, body := call(port, "encrypt", map[string]string{"plaintext": plain, "context": ctx})
 	var enc struct {
 		Data struct {
@@ -132,11 +149,15 @@ clients:
 	if err := json.Unmarshal(body, &enc); err != nil || code != http.StatusOK || enc.Data.Ciphertext == "" {
 		fail("encrypt answered %d: %s", code, body)
 	}
-	ct := enc.Data.Ciphertext
+	ct = enc.Data.Ciphertext
 	fmt.Printf("encrypt ok: %s...\n", ct[:min(24, len(ct))])
+	return ct, plain, ctx
+}
 
+// decryptOnCard opens the ciphertext and checks that the plaintext is the one that was sealed.
+func decryptOnCard(port, ct, plain, ctx string) {
 	start := time.Now()
-	code, body = call(port, "decrypt", map[string]string{"ciphertext": ct, "context": ctx})
+	code, body := call(port, "decrypt", map[string]string{"ciphertext": ct, "context": ctx})
 	took := time.Since(start)
 	var dec struct {
 		Data struct {
@@ -147,16 +168,25 @@ clients:
 		fail("decrypt FAILED (%d): %s", code, body)
 	}
 	fmt.Printf("decrypt on the card: OK (%.3f s)\n", took.Seconds())
+}
 
+// wrongContextFails checks that the same ciphertext is refused under another context.
+func wrongContextFails(port, ct string) {
 	fmt.Println("wrong context must fail:")
-	code, _ = call(port, "decrypt", map[string]string{"ciphertext": ct, "context": b64([]byte("cinim/dek/v1|t2"))})
+	code, _ := call(port, "decrypt", map[string]string{"ciphertext": ct, "context": b64([]byte("cinim/dek/v1|t2"))})
 	fmt.Printf("  HTTP %d\n", code)
 	if code == http.StatusOK {
 		fail("a wrong context was accepted")
 	}
+}
+
+// printAudit prints each line of the audit log, cut at 150 characters.
+func printAudit(audit string) {
 	fmt.Println("audit:")
-	a, _ := os.ReadFile(audit)
+	a, _ := os.ReadFile(audit) // #nosec G304 -- the audit file of the service started above
 	for _, line := range strings.Split(strings.TrimRight(string(a), "\n"), "\n") {
 		fmt.Println(line[:min(150, len(line))])
 	}
 }
+
+func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
