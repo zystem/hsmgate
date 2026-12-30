@@ -257,21 +257,27 @@ func tarball(t *testing.T, files map[string]string) []byte {
 	return buf.Bytes()
 }
 
-func TestFetchChecksTheHashAndTakesOneFile(t *testing.T) {
-	data := tarball(t, map[string]string{"LICENSE": "x", "./kubeconform": "program"})
-	hits := 0
+// fetchServer serves data on a TLS server, takes it for http.DefaultTransport until the test ends, and counts the requests. The path /flaky fails twice first.
+func fetchServer(t *testing.T, data []byte) (*httptest.Server, *int) {
+	hits := new(int)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits++
-		if r.URL.Path == "/flaky" && hits < 3 {
+		*hits++
+		if r.URL.Path == "/flaky" && *hits < 3 {
 			http.Error(w, "no", http.StatusBadGateway)
 			return
 		}
 		_, _ = w.Write(data)
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	old := http.DefaultTransport
 	http.DefaultTransport = srv.Client().Transport
-	defer func() { http.DefaultTransport = old }()
+	t.Cleanup(func() { http.DefaultTransport = old })
+	return srv, hits
+}
+
+func TestFetchChecksTheHashAndTakesOneFile(t *testing.T) {
+	data := tarball(t, map[string]string{"LICENSE": "x", "./kubeconform": "program"})
+	srv, _ := fetchServer(t, data)
 	sum := sha256.Sum256(data)
 	hash := hex.EncodeToString(sum[:])
 	dir := t.TempDir()
@@ -298,9 +304,13 @@ func TestFetchChecksTheHashAndTakesOneFile(t *testing.T) {
 	if err := fetch(f.tool, []string{"-url", srv.URL, "-sha256", hash, "-extract", "../x", "-to", dir}); !errors.As(err, new(usageError)) {
 		t.Fatalf("a path in -extract: %v", err)
 	}
-	hits = 0
-	if got, err := download(srv.URL+"/flaky", 5, time.Millisecond); err != nil || !bytes.Equal(got, data) || hits != 3 {
-		t.Fatalf("retry: %v hits %d", err, hits)
+}
+
+func TestDownloadRetries(t *testing.T) {
+	data := tarball(t, map[string]string{"LICENSE": "x"})
+	srv, hits := fetchServer(t, data)
+	if got, err := download(srv.URL+"/flaky", 5, time.Millisecond); err != nil || !bytes.Equal(got, data) || *hits != 3 {
+		t.Fatalf("retry: %v hits %d", err, *hits)
 	}
 	if _, err := download(srv.URL+"/x", 0, time.Millisecond); err == nil {
 		// no tries: nothing was asked and nothing is returned
@@ -308,21 +318,35 @@ func TestFetchChecksTheHashAndTakesOneFile(t *testing.T) {
 	}
 }
 
+// helmAccepts is a fake that renders every chart except the two bad values, and lets kubeconform echo what it got.
+func helmAccepts(c call) error {
+	if c.name == "helm" && c.args[0] == "template" {
+		if len(c.args) == 5 && (c.args[4] == "tls.generate.enabled=false" || c.args[4] == "ingress.enabled=true") {
+			return errors.New("refused")
+		}
+		reply(c, "rendered:"+strings.Join(c.args[3:], ","))
+	}
+	if c.name == "/tmp/kubeconform" {
+		b, _ := io.ReadAll(c.stdin)
+		reply(c, "checked "+string(b)+"\n")
+	}
+	return nil
+}
+
+// kubeconformFails is a fake in which every extra value is refused and kubeconform says the output is invalid.
+func kubeconformFails(c call) error {
+	if c.name == "/tmp/kubeconform" {
+		return errors.New("invalid")
+	}
+	if len(c.args) > 4 {
+		return errors.New("refused")
+	}
+	return nil
+}
+
 func TestHelmcheck(t *testing.T) {
 	f := newFake(t)
-	f.onRun = func(c call) error {
-		if c.name == "helm" && c.args[0] == "template" {
-			if len(c.args) == 5 && (c.args[4] == "tls.generate.enabled=false" || c.args[4] == "ingress.enabled=true") {
-				return errors.New("refused")
-			}
-			reply(c, "rendered:"+strings.Join(c.args[3:], ","))
-		}
-		if c.name == "/tmp/kubeconform" {
-			b, _ := io.ReadAll(c.stdin)
-			reply(c, "checked "+string(b)+"\n")
-		}
-		return nil
-	}
+	f.onRun = helmAccepts
 	if err := helmcheck(f.tool, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -333,19 +357,19 @@ func TestHelmcheck(t *testing.T) {
 	if !strings.Contains(f.out.String(), "checked rendered:--set,softToken.generate=false") {
 		t.Fatalf("what kubeconform got: %q", f.out.String())
 	}
+}
+
+func TestHelmcheckSeesAnAcceptedBadValue(t *testing.T) {
+	f := newFake(t)
 	f.onRun = func(c call) error { return nil } // everything is accepted: the refusals must be seen
 	if err := helmcheck(f.tool, nil); err == nil || !strings.Contains(err.Error(), "must be refused") {
 		t.Fatalf("an accepted bad value: %v", err)
 	}
-	f.onRun = func(c call) error {
-		if c.name == "/tmp/kubeconform" {
-			return errors.New("invalid")
-		}
-		if len(c.args) > 4 {
-			return errors.New("refused")
-		}
-		return nil
-	}
+}
+
+func TestHelmcheckFailsWhenKubeconformFails(t *testing.T) {
+	f := newFake(t)
+	f.onRun = kubeconformFails
 	if err := helmcheck(f.tool, nil); err == nil || !strings.Contains(err.Error(), "kubeconform") {
 		t.Fatalf("kubeconform failing: %v", err)
 	}
@@ -373,7 +397,10 @@ func TestImagevuln(t *testing.T) {
 	if !strings.Contains(f.out.String(), runtime.Version()) {
 		t.Fatalf("the Go version of the program was not printed: %q", f.out.String())
 	}
-	f = newFake(t)
+}
+
+func TestImagevulnRemovesTheContainerWhenTheCopyFails(t *testing.T) {
+	f := newFake(t)
 	f.onRun = func(c call) error {
 		if c.name == "docker" && c.args[0] == "create" {
 			reply(c, "abc\n")
@@ -389,6 +416,10 @@ func TestImagevuln(t *testing.T) {
 	if got := f.names(); got[len(got)-1] != "docker rm abc" {
 		t.Fatalf("the container must be removed even then: %q", got)
 	}
+}
+
+func TestImagevulnRefusesAFlagAsImage(t *testing.T) {
+	f := newFake(t)
 	if err := imagevuln(f.tool, []string{"-image", "-v"}); !errors.As(err, new(usageError)) {
 		t.Fatalf("an image that looks like a flag: %v", err)
 	}
@@ -447,11 +478,16 @@ func TestDCO(t *testing.T) {
 	}
 }
 
-func TestBenchsummary(t *testing.T) {
-	dir := t.TempDir()
-	summary := filepath.Join(dir, "summary.md")
+// benchFake is a fake with the environment of a benchmark run on GitHub, and the path of the step summary it writes.
+func benchFake(t *testing.T) (*fake, string) {
+	summary := filepath.Join(t.TempDir(), "summary.md")
 	f := newFake(t)
 	f.env["GITHUB_REPOSITORY"], f.env["GITHUB_STEP_SUMMARY"] = "o/r", summary
+	return f, summary
+}
+
+func TestBenchsummary(t *testing.T) {
+	f, summary := benchFake(t)
 	f.onRun = func(c call) error {
 		switch {
 		case c.name == "gh" && c.args[0] == "run" && c.args[1] == "list":
@@ -475,11 +511,10 @@ func TestBenchsummary(t *testing.T) {
 	if !strings.Contains(strings.Join(f.names(), "\n"), "gh run download 4242 --repo o/r -n bench -D old") {
 		t.Fatalf("calls: %q", f.names())
 	}
-	// no earlier run: the baseline
-	if err := os.Remove(summary); err != nil {
-		t.Fatal(err)
-	}
-	f.calls = nil
+}
+
+func TestBenchsummaryWithNoEarlierRun(t *testing.T) {
+	f, summary := benchFake(t)
 	f.onRun = func(c call) error {
 		if c.name == "gh" {
 			reply(c, "[]")
@@ -492,11 +527,14 @@ func TestBenchsummary(t *testing.T) {
 	if err := benchsummary(f.tool, nil); err != nil {
 		t.Fatal(err)
 	}
-	got, _ = os.ReadFile(summary)
+	got, _ := os.ReadFile(summary)
 	if string(got) != "### Benchmarks\nno earlier run to compare with; this one is the baseline.\n```\nbaseline numbers\n```\n" {
 		t.Fatalf("baseline summary:\n%s", got)
 	}
-	// the download fails: the baseline too
+}
+
+func TestBenchsummaryWhenTheDownloadFails(t *testing.T) {
+	f, summary := benchFake(t)
 	f.onRun = func(c call) error {
 		if c.name == "gh" && c.args[1] == "list" {
 			reply(c, `[{"databaseId": 7}]`)
@@ -506,15 +544,16 @@ func TestBenchsummary(t *testing.T) {
 		}
 		return nil
 	}
-	if err := os.Remove(summary); err != nil {
-		t.Fatal(err)
-	}
 	if err := benchsummary(f.tool, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ = os.ReadFile(summary); !strings.Contains(string(got), "baseline") {
+	if got, _ := os.ReadFile(summary); !strings.Contains(string(got), "baseline") {
 		t.Fatalf("a failed download: %s", got)
 	}
+}
+
+func TestBenchsummaryRefusesBadEnvironment(t *testing.T) {
+	f, _ := benchFake(t)
 	f.env["GITHUB_REPOSITORY"] = "no slash"
 	if err := benchsummary(f.tool, nil); err == nil {
 		t.Fatal("a repository that is not owner/name")
@@ -616,9 +655,9 @@ func TestTee(t *testing.T) {
 	}
 }
 
-func TestReleasepkg(t *testing.T) {
-	root := t.TempDir()
-	t.Chdir(root)
+// releaseTree makes the build/ and source files of a release in a new directory (the current one for the test), and runs releasepkg for the tag v1.2.3.
+func releaseTree(t *testing.T) *fake {
+	t.Chdir(t.TempDir())
 	write := func(p, s string) {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
@@ -647,6 +686,11 @@ func TestReleasepkg(t *testing.T) {
 	if err := releasepkg(f.tool, nil); err != nil {
 		t.Fatal(err)
 	}
+	return f
+}
+
+func TestReleasepkg(t *testing.T) {
+	f := releaseTree(t)
 	if got := f.names(); got[0] != "go run ./tools/pkgbuild 1.2.3" || got[1] != "helm package deploy/helm/hsmgate --version 1.2.3 --app-version v1.2.3 -d dist" {
 		t.Fatalf("calls: %q", got)
 	}
@@ -664,7 +708,15 @@ func TestReleasepkg(t *testing.T) {
 	if b, _ := os.ReadFile("dist/hsmgate.openvex.json"); string(b) != "{}" {
 		t.Fatalf("vex %q", b)
 	}
-	gzf, _ := os.Open("dist/hsmgate-deploy.tar.gz")
+}
+
+func TestReleasepkgArchive(t *testing.T) {
+	releaseTree(t)
+	gzf, err := os.Open("dist/hsmgate-deploy.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gzf.Close() }()
 	gz, err := gzip.NewReader(gzf)
 	if err != nil {
 		t.Fatal(err)
@@ -684,6 +736,10 @@ func TestReleasepkg(t *testing.T) {
 	if got := strings.Join(names, " "); got != "LICENSE README.md api/ api/a.yaml deploy/ deploy/helm/ deploy/helm/hsmgate/ deploy/helm/hsmgate/Chart.yaml docs/ docs/d.md" {
 		t.Fatalf("archive: %s", got)
 	}
+}
+
+func TestReleasepkgRefusesABadTag(t *testing.T) {
+	f := newFake(t)
 	f.env["TAG"] = "1.2.3"
 	if err := releasepkg(f.tool, nil); err == nil {
 		t.Fatal("a tag without v must be refused")
@@ -694,13 +750,18 @@ func TestReleasepkg(t *testing.T) {
 	}
 }
 
-func TestChartpush(t *testing.T) {
-	dir := t.TempDir()
-	out := filepath.Join(dir, "output")
+// chartFake is a fake with the environment of the chart push, and the path of GITHUB_OUTPUT.
+func chartFake(t *testing.T) (*fake, string) {
+	out := filepath.Join(t.TempDir(), "output")
 	f := newFake(t)
 	for k, v := range map[string]string{"GH_TOKEN": "tok", "ACTOR": "me", "OWNER": "Owner", "TAG": "v1.2.3", "GITHUB_OUTPUT": out} {
 		f.env[k] = v
 	}
+	return f, out
+}
+
+func TestChartpush(t *testing.T) {
+	f, out := chartFake(t)
 	d := "sha256:" + strings.Repeat("ab", 32)
 	f.onRun = func(c call) error {
 		if c.name == "helm" && c.args[0] == "push" {
@@ -724,6 +785,10 @@ func TestChartpush(t *testing.T) {
 	if b, _ := os.ReadFile(out); string(b) != "digest="+d+"\n" {
 		t.Fatalf("output %q", b)
 	}
+}
+
+func TestChartpushRefusesABadDigest(t *testing.T) {
+	f, _ := chartFake(t)
 	f.onRun = func(c call) error {
 		if c.name == "helm" && c.args[0] == "push" {
 			reply(c, "Digest: sha256:short\n")
@@ -733,6 +798,10 @@ func TestChartpush(t *testing.T) {
 	if err := chartpush(f.tool, nil); err == nil || !strings.Contains(err.Error(), "no digest") {
 		t.Fatalf("a bad digest: %v", err)
 	}
+}
+
+func TestChartpushRefusesBadEnvironment(t *testing.T) {
+	f, _ := chartFake(t)
 	f.env["OWNER"] = "a b"
 	if err := chartpush(f.tool, nil); err == nil {
 		t.Fatal("an owner with a space")
@@ -741,6 +810,9 @@ func TestChartpush(t *testing.T) {
 	if err := chartpush(f.tool, nil); err == nil || !strings.Contains(err.Error(), "GH_TOKEN") {
 		t.Fatalf("no token: %v", err)
 	}
+}
+
+func TestDigestOf(t *testing.T) {
 	if digestOf("a\nDigest: x y\n") != "x" || digestOf("none") != "" {
 		t.Fatal("digestOf")
 	}
