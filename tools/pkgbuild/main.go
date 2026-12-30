@@ -123,15 +123,7 @@ func main() {
 	version := strings.TrimPrefix(os.Args[1], "v")
 	arch := env("ARCH", "amd64")
 	buildDir, distDir := env("BUILD_DIR", "build"), env("DIST_DIR", "dist")
-	if _, err := os.Stat(nfpmConfig); err != nil {
-		fail("run it from the root of the repository (%s is not here)", nfpmConfig)
-	}
-	for _, f := range []string{"hsmgate", "hsmgate-setup"} {
-		fi, err := os.Stat(filepath.Join(buildDir, f))
-		if err != nil || fi.Mode()&0o111 == 0 {
-			fail("missing or not executable: %s: build the programs first", filepath.Join(buildDir, f))
-		}
-	}
+	checkInputs(buildDir)
 	if err := os.MkdirAll(distDir, 0o755); err != nil { // #nosec G301 -- the output directory
 		fail("%v", err)
 	}
@@ -142,6 +134,26 @@ func main() {
 	buildHelper(buildDir, "hsmgate-selinux", "./cmd/hsmgate-selinux", arch)
 	buildHelper(buildDir, "hsmgate-maint", "./cmd/hsmgate-maint", arch)
 
+	debAndRpm(buildDir, distDir, version, arch)
+	appImage(buildDir, distDir, version)
+	listDist(distDir)
+}
+
+// checkInputs stops unless it is run from the root of the repository and the two programs of the build job are there and executable.
+func checkInputs(buildDir string) {
+	if _, err := os.Stat(nfpmConfig); err != nil {
+		fail("run it from the root of the repository (%s is not here)", nfpmConfig)
+	}
+	for _, f := range []string{"hsmgate", "hsmgate-setup"} {
+		fi, err := os.Stat(filepath.Join(buildDir, f))
+		if err != nil || fi.Mode()&0o111 == 0 {
+			fail("missing or not executable: %s: build the programs first", filepath.Join(buildDir, f))
+		}
+	}
+}
+
+// debAndRpm makes the deb and the rpm with nfpm from the configuration of the repository.
+func debAndRpm(buildDir, distDir, version, arch string) {
 	fmt.Println("== deb and rpm")
 	raw, err := os.ReadFile(nfpmConfig)
 	if err != nil {
@@ -151,7 +163,10 @@ func main() {
 	for _, kind := range []string{"deb", "rpm"} {
 		run("", config, nil, "go", "run", "github.com/goreleaser/nfpm/v2/cmd/nfpm@"+nfpmVersion, "package", "--config", "/dev/stdin", "--packager", kind, "--target", distDir+"/")
 	}
+}
 
+// appImage lays out the AppDir in a temporary directory and makes the AppImage with appimagetool.
+func appImage(buildDir, distDir, version string) {
 	fmt.Println("== AppImage")
 	if _, err := exec.LookPath("file"); err != nil {
 		fail("the AppImage needs the file(1) command (apt install file)")
@@ -197,6 +212,10 @@ func main() {
 		fail("%v", err)
 	}
 	run("", nil, []string{"ARCH=x86_64"}, appimagetool, "--appimage-extract-and-run", "--no-appstream", appdir, abs)
+}
+
+// listDist prints the size and the path of each file of the output directory.
+func listDist(distDir string) {
 	entries, _ := os.ReadDir(distDir)
 	for _, e := range entries {
 		if fi, err := e.Info(); err == nil {
