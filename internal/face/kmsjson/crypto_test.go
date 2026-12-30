@@ -94,6 +94,16 @@ func (r *rig) app(op string, body any) (int, map[string]any) {
 
 func typ(out map[string]any) string { s, _ := out["__type"].(string); return s }
 
+// sealOf encrypts pt (base64) under the key and returns the blob; it fails the test when the answer is not a success.
+func sealOf(t *testing.T, r *rig, key, pt string) string {
+	t.Helper()
+	st, enc := r.app("Encrypt", map[string]any{"KeyId": key, "Plaintext": pt})
+	if st != 200 {
+		t.Fatalf("Encrypt: %d %v", st, enc)
+	}
+	return enc["CiphertextBlob"].(string)
+}
+
 func TestEncryptDecryptRoundTrip(t *testing.T) {
 	r := cryptoRig(t)
 	pt := base64.StdEncoding.EncodeToString([]byte("a secret of the application"))
@@ -114,9 +124,18 @@ func TestEncryptDecryptRoundTrip(t *testing.T) {
 	if st, out := r.app("Decrypt", map[string]any{"CiphertextBlob": blob, "KeyId": "seal2"}); st != 400 || typ(out) != "IncorrectKeyException" {
 		t.Errorf("wrong KeyId: %d %v", st, out)
 	}
+	// the audit names the operations
+	if a := r.audit.String(); !strings.Contains(a, `"op":"encrypt"`) || !strings.Contains(a, `"op":"decrypt"`) || strings.Contains(a, "a secret") {
+		t.Errorf("audit: %s", a)
+	}
+}
+
+func TestDecryptRefusesWhatWasNotSealedByTheKey(t *testing.T) {
+	r := cryptoRig(t)
+	pt := base64.StdEncoding.EncodeToString([]byte("a secret of the application"))
+	blob := sealOf(t, r, "seal", pt)
 	// the same plaintext sealed twice differs; a damaged blob and a blob of another key are not opened
-	_, enc2 := r.app("Encrypt", map[string]any{"KeyId": "seal", "Plaintext": pt})
-	if enc2["CiphertextBlob"] == blob {
+	if sealOf(t, r, "seal", pt) == blob {
 		t.Error("two encryptions are equal")
 	}
 	raw, _ := base64.StdEncoding.DecodeString(blob)
@@ -126,10 +145,6 @@ func TestEncryptDecryptRoundTrip(t *testing.T) {
 	}
 	if st, out := r.app("Decrypt", map[string]any{"CiphertextBlob": base64.StdEncoding.EncodeToString([]byte("garbage"))}); st != 400 || typ(out) != "InvalidCiphertextException" {
 		t.Errorf("garbage: %d %v", st, out)
-	}
-	// the audit names the operations
-	if a := r.audit.String(); !strings.Contains(a, `"op":"encrypt"`) || !strings.Contains(a, `"op":"decrypt"`) || strings.Contains(a, "a secret") {
-		t.Errorf("audit: %s", a)
 	}
 }
 
@@ -167,7 +182,7 @@ func TestContextIsTheAdditionalData(t *testing.T) {
 	}
 }
 
-func TestReEncryptAndDataKeys(t *testing.T) {
+func TestReEncrypt(t *testing.T) {
 	r := cryptoRig(t)
 	pt := base64.StdEncoding.EncodeToString([]byte("moved"))
 	_, enc := r.app("Encrypt", map[string]any{"KeyId": "seal", "Plaintext": pt})
@@ -179,7 +194,10 @@ func TestReEncryptAndDataKeys(t *testing.T) {
 	if st, out := r.app("Decrypt", map[string]any{"CiphertextBlob": re["CiphertextBlob"]}); st != 400 || typ(out) != "AccessDeniedException" {
 		t.Errorf("decrypt of seal2: %d %v", st, out)
 	}
-	// data keys
+}
+
+func TestDataKeys(t *testing.T) {
+	r := cryptoRig(t)
 	st, dk := r.app("GenerateDataKey", map[string]any{"KeyId": "seal", "KeySpec": "AES_256"})
 	if st != 200 {
 		t.Fatal(st, dk)
@@ -200,6 +218,10 @@ func TestReEncryptAndDataKeys(t *testing.T) {
 	if b, _ := base64.StdEncoding.DecodeString(dec["Plaintext"].(string)); len(b) != 48 {
 		t.Errorf("%d bytes", len(b))
 	}
+}
+
+func TestDataKeysRefuseBadRequests(t *testing.T) {
+	r := cryptoRig(t)
 	for name, body := range map[string]map[string]any{
 		"both":    {"KeyId": "seal", "KeySpec": "AES_256", "NumberOfBytes": 32},
 		"neither": {"KeyId": "seal"},
@@ -210,6 +232,10 @@ func TestReEncryptAndDataKeys(t *testing.T) {
 			t.Errorf("%s: %d %v", name, st, out)
 		}
 	}
+}
+
+func TestGenerateRandom(t *testing.T) {
+	r := cryptoRig(t)
 	st, rnd := r.app("GenerateRandom", map[string]any{"NumberOfBytes": 64})
 	if b, _ := base64.StdEncoding.DecodeString(rnd["Plaintext"].(string)); st != 200 || len(b) != 64 {
 		t.Errorf("GenerateRandom: %d %v", st, rnd)
@@ -219,7 +245,7 @@ func TestReEncryptAndDataKeys(t *testing.T) {
 	}
 }
 
-func TestUsageAndRightsAreKept(t *testing.T) {
+func TestUsageIsKept(t *testing.T) {
 	r := cryptoRig(t)
 	pt := base64.StdEncoding.EncodeToString([]byte("x"))
 	// a key for key agreement is not a key for sealing, and the reverse
@@ -238,6 +264,11 @@ func TestUsageAndRightsAreKept(t *testing.T) {
 	if st != 200 || md["KeyUsage"] != "ENCRYPT_DECRYPT" || md["KeySpec"] != "SYMMETRIC_DEFAULT" {
 		t.Errorf("DescribeKey: %d %v", st, d)
 	}
+}
+
+func TestRightsAreKept(t *testing.T) {
+	r := cryptoRig(t)
+	pt := base64.StdEncoding.EncodeToString([]byte("x"))
 	// rights: "reader" may only decrypt
 	_, enc := r.app("Encrypt", map[string]any{"KeyId": "seal", "Plaintext": pt})
 	if st, out, _ := r.call("reader", "AKIDVIEWERVIEWER00", "Encrypt", map[string]any{"KeyId": "seal", "Plaintext": pt}, nil); st != 400 || typ(out) != "AccessDeniedException" {
@@ -250,6 +281,11 @@ func TestUsageAndRightsAreKept(t *testing.T) {
 	if st, out, _ := r.call("reader", "AKIDVIEWERVIEWER00", "Encrypt", map[string]any{"KeyId": "org", "Plaintext": pt}, nil); st != 400 || typ(out) != "AccessDeniedException" {
 		t.Errorf("reader on org: %d %v", st, out)
 	}
+}
+
+func TestEncryptRefusesTheWrongSizeAndDryRun(t *testing.T) {
+	r := cryptoRig(t)
+	pt := base64.StdEncoding.EncodeToString([]byte("x"))
 	// too large, empty, dry run
 	if st, out := r.app("Encrypt", map[string]any{"KeyId": "seal", "Plaintext": base64.StdEncoding.EncodeToString(make([]byte, 4097))}); st != 400 || typ(out) != "ValidationException" {
 		t.Errorf("too large: %d %v", st, out)
@@ -427,15 +463,32 @@ func TestSignAndVerify(t *testing.T) {
 	if st, out := r.app("Verify", map[string]any{"KeyId": "sig", "Message": msg, "Signature": sig, "SigningAlgorithm": "ECDSA_SHA_256"}); st != 200 || out["SignatureValid"] != true {
 		t.Errorf("Verify: %d %v", st, out)
 	}
-	if st, out := r.app("Verify", map[string]any{"KeyId": "sig", "Message": d[:], "MessageType": "DIGEST", "Signature": sig, "SigningAlgorithm": "ECDSA_SHA_256"}); st != 200 || out["SignatureValid"] != true {
-		t.Errorf("Verify digest: %d %v", st, out)
-	}
 	if st, out := r.app("Verify", map[string]any{"KeyId": "sig", "Message": []byte("another"), "Signature": sig, "SigningAlgorithm": "ECDSA_SHA_256"}); st != 400 || typ(out) != "KMSInvalidSignatureException" {
 		t.Errorf("Verify of another message: %d %v", st, out)
 	}
-	if st, out := r.app("Sign", map[string]any{"KeyId": "sig", "Message": d[:], "MessageType": "DIGEST", "SigningAlgorithm": "ECDSA_SHA_256"}); st != 200 {
-		t.Errorf("Sign a digest: %d %v", st, out)
+}
+
+func TestSignAndVerifyADigest(t *testing.T) {
+	r := cryptoRig(t)
+	msg := []byte("a message to sign")
+	d := sha256.Sum256(msg)
+	st, sg := r.app("Sign", map[string]any{"KeyId": "sig", "Message": d[:], "MessageType": "DIGEST", "SigningAlgorithm": "ECDSA_SHA_256"})
+	if st != 200 {
+		t.Fatalf("Sign a digest: %d %v", st, sg)
 	}
+	sig, _ := base64.StdEncoding.DecodeString(sg["Signature"].(string))
+	// DIGEST gives the same answer as the message
+	if st, out := r.app("Verify", map[string]any{"KeyId": "sig", "Message": d[:], "MessageType": "DIGEST", "Signature": sig, "SigningAlgorithm": "ECDSA_SHA_256"}); st != 200 || out["SignatureValid"] != true {
+		t.Errorf("Verify digest: %d %v", st, out)
+	}
+	if st, out := r.app("Verify", map[string]any{"KeyId": "sig", "Message": msg, "Signature": sig, "SigningAlgorithm": "ECDSA_SHA_256"}); st != 200 || out["SignatureValid"] != true {
+		t.Errorf("Verify of the message with the signature of its digest: %d %v", st, out)
+	}
+}
+
+func TestSignRefusesBadRequests(t *testing.T) {
+	r := cryptoRig(t)
+	msg := []byte("a message to sign")
 	for name, body := range map[string]map[string]any{
 		"algorithm":    {"KeyId": "sig", "Message": msg, "SigningAlgorithm": "NONSENSE"},
 		"short digest": {"KeyId": "sig", "Message": []byte("x"), "MessageType": "DIGEST", "SigningAlgorithm": "ECDSA_SHA_256"},
@@ -446,6 +499,14 @@ func TestSignAndVerify(t *testing.T) {
 		if st, out := r.app("Sign", body); st != 400 || typ(out) != "ValidationException" {
 			t.Errorf("%s: %d %v", name, st, out)
 		}
+	}
+}
+
+func TestSignKeepsUsageAndTheAuditHoldsNoMessage(t *testing.T) {
+	r := cryptoRig(t)
+	msg := []byte("a message to sign")
+	if st, out := r.app("Sign", map[string]any{"KeyId": "sig", "Message": msg, "SigningAlgorithm": "ECDSA_SHA_256"}); st != 200 {
+		t.Fatalf("Sign: %d %v", st, out)
 	}
 	// usage is kept both ways, and the audit holds a piece of the digest, not the message
 	if st, out := r.app("Sign", map[string]any{"KeyId": "seal", "Message": msg, "SigningAlgorithm": "ECDSA_SHA_256"}); st != 400 || typ(out) != "InvalidKeyUsageException" {
@@ -492,7 +553,18 @@ func TestAlgorithmOfAnotherKeyType(t *testing.T) {
 	}
 }
 
-func TestGenerateAndVerifyMac(t *testing.T) {
+// macOf is the MAC (HMAC_SHA_256) that the key gives for msg; it fails the test when the answer is not a success.
+func macOf(t *testing.T, r *rig, key string, msg []byte) []byte {
+	t.Helper()
+	st, g := r.app("GenerateMac", map[string]any{"KeyId": key, "Message": msg, "MacAlgorithm": "HMAC_SHA_256"})
+	if st != 200 {
+		t.Fatalf("GenerateMac: %d %v", st, g)
+	}
+	mac, _ := base64.StdEncoding.DecodeString(g["Mac"].(string))
+	return mac
+}
+
+func TestGenerateMac(t *testing.T) {
 	r := cryptoRig(t)
 	msg := []byte("message to authenticate")
 	st, g := r.app("GenerateMac", map[string]any{"KeyId": "alias/mac", "Message": msg, "MacAlgorithm": "HMAC_SHA_256"})
@@ -514,16 +586,19 @@ func TestGenerateAndVerifyMac(t *testing.T) {
 	if !bytes.Equal(mac, h.Sum(nil)) {
 		t.Errorf("the MAC is not HMAC-SHA-256 under the derived key")
 	}
-	// the same message gives the same MAC; another message, another; another key, another
-	_, g2 := r.app("GenerateMac", map[string]any{"KeyId": "mac", "Message": msg, "MacAlgorithm": "HMAC_SHA_256"})
-	if g2["Mac"] != g["Mac"] {
+	// the same message gives the same MAC; another key, another
+	if !bytes.Equal(macOf(t, r, "mac", msg), mac) {
 		t.Error("a MAC is not repeatable")
 	}
-	_, g3 := r.app("GenerateMac", map[string]any{"KeyId": "macrot", "Message": msg, "MacAlgorithm": "HMAC_SHA_256"})
-	if g3["Mac"] == g["Mac"] {
+	if bytes.Equal(macOf(t, r, "macrot", msg), mac) {
 		t.Error("two keys give one MAC")
 	}
-	// VerifyMac
+}
+
+func TestVerifyMac(t *testing.T) {
+	r := cryptoRig(t)
+	msg := []byte("message to authenticate")
+	mac := macOf(t, r, "mac", msg)
 	if st, out := r.app("VerifyMac", map[string]any{"KeyId": "mac", "Message": msg, "Mac": mac, "MacAlgorithm": "HMAC_SHA_256"}); st != 200 || out["MacValid"] != true {
 		t.Errorf("VerifyMac: %d %v", st, out)
 	}
@@ -539,6 +614,12 @@ func TestGenerateAndVerifyMac(t *testing.T) {
 			t.Errorf("%s: %d %v", name, st, out)
 		}
 	}
+}
+
+func TestMacRefusesBadRequests(t *testing.T) {
+	r := cryptoRig(t)
+	msg := []byte("message to authenticate")
+	mac := macOf(t, r, "mac", msg)
 	for name, c := range map[string]struct {
 		op   string
 		body map[string]any
@@ -556,6 +637,10 @@ func TestGenerateAndVerifyMac(t *testing.T) {
 			t.Errorf("%s: %d %v", name, st, out)
 		}
 	}
+}
+
+func TestMacKeyIsNotForOtherOperations(t *testing.T) {
+	r := cryptoRig(t)
 	// a MAC key is not for other operations, and says what it is
 	if st, out := r.app("Encrypt", map[string]any{"KeyId": "mac", "Plaintext": "eA=="}); st != 400 || typ(out) != "InvalidKeyUsageException" {
 		t.Errorf("encrypt: %d %v", st, out)
@@ -567,6 +652,12 @@ func TestGenerateAndVerifyMac(t *testing.T) {
 	if md, _ := d["KeyMetadata"].(map[string]any); md["KeyUsage"] != "GENERATE_VERIFY_MAC" || md["KeySpec"] != "HMAC_256" {
 		t.Errorf("DescribeKey: %v", d)
 	}
+}
+
+func TestMacAuditHoldsNoMessage(t *testing.T) {
+	r := cryptoRig(t)
+	msg := []byte("message to authenticate")
+	macOf(t, r, "mac", msg)
 	// the audit holds a piece of the hash of the message, not the message
 	if a := r.audit.String(); !strings.Contains(a, `"op":"generatemac"`) || strings.Contains(a, "msg=") || strings.Contains(a, "message to authenticate") {
 		t.Errorf("audit: %s", a)
