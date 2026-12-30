@@ -3,7 +3,7 @@ name: Fuzz
 # The long runs of every FuzzXxx of the module (tools/fuzz.py finds them itself, so a new target needs no line here), the parsers of what the network and the files give us. The one
 # entry point is `python3 -I tools/fuzz.py --seconds N --corpus DIR --crashes DIR --junit FILE`; Buildbot (later CiNim) calls it the same way for the long run with a corpus that is kept.
 # The short run of a pull request is fuzz-pr.yml (the workflow of zystem/ci).
-#  - only when asked (workflow_dispatch), for as long as asked. The weekly and monthly runs are not here: they run on CiNim through the same script with a corpus that is kept
+#  - only when asked (workflow_dispatch), for as long as asked. The weekly run is not here: it runs on CiNim through the same script with a corpus that is kept
 #    (the first weekly run passed on 2026-12-27); a GitHub run does not keep the corpus between runs.
 # The verdict is the JUnit XML file (a target that measured under 90 % of its seconds fails); the crashes and the corpus of the run and the XML are kept as artifacts.
 on:
