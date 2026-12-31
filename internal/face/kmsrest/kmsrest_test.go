@@ -144,12 +144,19 @@ func (r *rig) assertionClaims(key *rsa.PrivateKey, claims map[string]any) string
 	return in + "." + b64(sig)
 }
 
-func TestEndToEnd(t *testing.T) {
-	r := newRig(t)
+// login gives the access token of the client "app" (the secret of its credential).
+func (r *rig) login() string {
+	r.t.Helper()
 	code, bearer := r.token(url.Values{"grant_type": {"client_credentials"}, "client_id": {"app-client"}, "client_secret": {secret}, "scope": {"https://vault.azure.net/.default"}})
 	if code != 200 || bearer == "" {
-		t.Fatalf("token: %d", code)
+		r.t.Fatalf("token: %d", code)
 	}
+	return bearer
+}
+
+func TestEndToEnd(t *testing.T) {
+	r := newRig(t)
+	bearer := r.login()
 	// without a token: a challenge
 	st, _, h := r.do("GET", "/keys", "", nil)
 	if st != 401 || !strings.Contains(h.Get("WWW-Authenticate"), `resource="https://vault.azure.net"`) || !strings.Contains(h.Get("WWW-Authenticate"), "authorization=") {
@@ -171,8 +178,13 @@ func TestEndToEnd(t *testing.T) {
 	if p, _ := dec(out2["value"].(string)); string(p) != "hello" {
 		t.Errorf("plaintext %q", p)
 	}
+}
+
+func TestEndToEndSignAndVerify(t *testing.T) {
+	r := newRig(t)
+	bearer := r.login()
 	// sign, with the key from the key bundle
-	st, out, _ = r.do("GET", "/keys/sig", bearer, nil)
+	st, out, _ := r.do("GET", "/keys/sig", bearer, nil)
 	if st != 200 {
 		t.Fatalf("get key: %d %v", st, out)
 	}
@@ -204,12 +216,17 @@ func TestEndToEnd(t *testing.T) {
 	if out["value"] != false {
 		t.Errorf("a damaged signature verified")
 	}
+}
+
+func TestEndToEndMacListAndRandom(t *testing.T) {
+	r := newRig(t)
+	bearer := r.login()
 	// mac
-	st, out, _ = r.do("POST", "/keys/mac//sign", bearer, map[string]string{"alg": "HS256", "value": b64.EncodeToString([]byte("data"))})
+	st, out, _ := r.do("POST", "/keys/mac//sign", bearer, map[string]string{"alg": "HS256", "value": b64.EncodeToString([]byte("data"))})
 	if st != 200 {
 		t.Fatalf("mac: %d %v", st, out)
 	}
-	_, out2, _ = r.do("POST", "/keys/mac//verify", bearer, map[string]string{"alg": "HS256", "digest": b64.EncodeToString([]byte("data")), "value": out["value"].(string)})
+	_, out2, _ := r.do("POST", "/keys/mac//verify", bearer, map[string]string{"alg": "HS256", "digest": b64.EncodeToString([]byte("data")), "value": out["value"].(string)})
 	if out2["value"] != true {
 		t.Errorf("mac verify")
 	}
@@ -222,7 +239,11 @@ func TestEndToEnd(t *testing.T) {
 	if p, _ := dec(out["value"].(string)); st != 200 || len(p) != 16 {
 		t.Errorf("rng: %d", st)
 	}
-	// refusals
+}
+
+func TestEndToEndRefusals(t *testing.T) {
+	r := newRig(t)
+	bearer := r.login()
 	for name, c := range map[string]struct {
 		method, path, bearer string
 		body                 any
@@ -267,9 +288,15 @@ func TestTokenEndpoint(t *testing.T) {
 	}
 }
 
-func TestVersionsDiscoveryAndHandles(t *testing.T) {
-	r := newRig(t)
+// appBearer gives the access token of the client "app" with no scope.
+func (r *rig) appBearer() string {
 	_, bearer := r.token(url.Values{"grant_type": {"client_credentials"}, "client_id": {"app-client"}, "client_secret": {secret}})
+	return bearer
+}
+
+func TestVersionsAndKeysByVersion(t *testing.T) {
+	r := newRig(t)
+	bearer := r.appBearer()
 	st, out, _ := r.do("GET", "/keys/seal/versions", bearer, nil)
 	if st != 200 || len(out["value"].([]any)) != 1 {
 		t.Fatalf("versions: %d %v", st, out)
@@ -285,6 +312,11 @@ func TestVersionsDiscoveryAndHandles(t *testing.T) {
 	if st, _, _ := r.do("GET", "/keys/seal/00000000000000000000000000000009", bearer, nil); st != 404 {
 		t.Errorf("a version that is not there: %d", st)
 	}
+}
+
+func TestBadBodiesAreRefused(t *testing.T) {
+	r := newRig(t)
+	bearer := r.appBearer()
 	if st, _, _ := r.do("POST", "/rng", bearer, map[string]int{"count": 500}); st != 400 {
 		t.Errorf("too many bytes: %d", st)
 	}
@@ -300,6 +332,10 @@ func TestVersionsDiscoveryAndHandles(t *testing.T) {
 	if st, _, _ := r.do("POST", "/keys/sig//verify", bearer, map[string]string{"alg": "ES256", "digest": "AQ", "value": "AQ"}); st != 200 {
 		t.Errorf("a short signature simply does not verify: %d", st)
 	}
+}
+
+func TestDiscoveryAndHandles(t *testing.T) {
+	r := newRig(t)
 	// the discovery document is public
 	resp, err := r.srv.Client().Get(r.srv.URL + r.f.discoveryPath())
 	if err != nil {
@@ -320,6 +356,11 @@ func TestVersionsDiscoveryAndHandles(t *testing.T) {
 	if !r.f.Handles(mk("GET", "/keys")) || !r.f.Handles(mk("POST", "/rng")) || !r.f.Handles(mk("POST", r.f.tokenPath())) || r.f.Handles(mk("GET", "/v1/transit/keys")) || r.f.Handles(mk("GET", "/keysx")) {
 		t.Error("Handles")
 	}
+}
+
+func TestAnAddressWithoutACertificateIsBlockedAfterRefusals(t *testing.T) {
+	r := newRig(t)
+	bearer := r.appBearer()
 	// without a certificate: the credential is not marked no_cert; refused attempts are counted and the address is blocked
 	r.f.NoCertificate = func(*http.Request) bool { return true }
 	cfg := r.cfg
@@ -438,72 +479,100 @@ func TestAssertionAudienceAndSubject(t *testing.T) {
 	}
 }
 
+// credRig is a rig with a token of the client "app" (a secret) and one of "cert" (a key), both good.
+type credRig struct {
+	*rig
+	app, cert string
+}
+
+func newCredRig(t *testing.T) *credRig {
+	c := &credRig{rig: newRig(t)}
+	_, c.app = c.secretToken(secret)
+	c.cert = c.assertToken()
+	if c.status(c.app) != 200 || c.status(c.cert) != 200 {
+		t.Fatalf("both tokens are good before: %d %d", c.status(c.app), c.status(c.cert))
+	}
+	return c
+}
+
+func (c *credRig) reload() {
+	creds, err := LoadCreds(c.cfg)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.f.Reload(c.cfg, nil, policy.New(c.cfg, nil), func(*http.Request) (string, bool) { return "", true }, creds)
+}
+
+func (c *credRig) secretToken(sec string) (int, string) {
+	return c.token(url.Values{"grant_type": {"client_credentials"}, "client_id": {"app-client"}, "client_secret": {sec}})
+}
+
+func (c *credRig) assertToken() string {
+	code, tok := c.token(url.Values{"grant_type": {"client_credentials"}, "client_id": {"cert-client"}, "client_assertion_type": {assertionTy}, "client_assertion": {c.assertion("cert-client", c.rsaKey)}})
+	if code != 200 {
+		c.t.Fatalf("assertion: %d", code)
+	}
+	return tok
+}
+
+func (c *credRig) status(tok string) int {
+	st, _, _ := c.do("GET", "/keys", tok, nil)
+	return st
+}
+
 // A token does not outlive the credential it was given for (the review of 2026-11-21, finding 2): a new secret or key, or another client behind the same client id, ends it at the
 // next call; a reload that changes nothing does not, and the token of another client is not touched.
-func TestTokenDiesWithItsCredential(t *testing.T) {
-	r := newRig(t)
-	reload := func() {
-		creds, err := LoadCreds(r.cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.f.Reload(r.cfg, nil, policy.New(r.cfg, nil), func(*http.Request) (string, bool) { return "", true }, creds)
-	}
-	secretToken := func(sec string) (int, string) {
-		return r.token(url.Values{"grant_type": {"client_credentials"}, "client_id": {"app-client"}, "client_secret": {sec}})
-	}
-	assertToken := func() string {
-		code, tok := r.token(url.Values{"grant_type": {"client_credentials"}, "client_id": {"cert-client"}, "client_assertion_type": {assertionTy}, "client_assertion": {r.assertion("cert-client", r.rsaKey)}})
-		if code != 200 {
-			t.Fatalf("assertion: %d", code)
-		}
-		return tok
-	}
-	_, app := secretToken(secret)
-	cert := assertToken()
-	status := func(tok string) int { st, _, _ := r.do("GET", "/keys", tok, nil); return st }
-	if status(app) != 200 || status(cert) != 200 {
-		t.Fatalf("both tokens are good before: %d %d", status(app), status(cert))
-	}
-	reload() // nothing changed
-	if status(app) != 200 || status(cert) != 200 {
+func TestTokenSurvivesAReloadThatChangesNothing(t *testing.T) {
+	c := newCredRig(t)
+	c.reload() // nothing changed
+	if c.status(c.app) != 200 || c.status(c.cert) != 200 {
 		t.Fatal("a reload that changes nothing ended a token")
 	}
+}
+
+func TestTokenDiesWithANewSecret(t *testing.T) {
+	c := newCredRig(t)
 	// a new secret for app-client: its token ends, the other client's does not, the old secret is no way in, the new one is
 	const fresh = "another-client-secret-of-the-test-0123456789"
-	if err := os.WriteFile(r.cfg.Clients[0].OAuth.SecretFile, []byte(fresh+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(c.cfg.Clients[0].OAuth.SecretFile, []byte(fresh+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	reload()
-	r.log.Reset()
-	if st := status(app); st != 401 || !strings.Contains(r.log.String(), `"result":"credential_changed"`) {
-		t.Errorf("the token of the replaced secret: %d %s", st, r.log.String())
+	c.reload()
+	c.log.Reset()
+	if st := c.status(c.app); st != 401 || !strings.Contains(c.log.String(), `"result":"credential_changed"`) {
+		t.Errorf("the token of the replaced secret: %d %s", st, c.log.String())
 	}
-	if status(cert) != 200 {
+	if c.status(c.cert) != 200 {
 		t.Error("the token of another client was ended")
 	}
-	if code, _ := secretToken(secret); code == 200 {
+	if code, _ := c.secretToken(secret); code == 200 {
 		t.Error("the old secret still gives a token")
 	}
-	if code, tok := secretToken(fresh); code != 200 || status(tok) != 200 {
+	if code, tok := c.secretToken(fresh); code != 200 || c.status(tok) != 200 {
 		t.Error("the new secret does not work")
 	}
+}
+
+func TestTokenDiesWhenAnotherClientHoldsTheClientID(t *testing.T) {
+	c := newCredRig(t)
 	// the same client id given to another client: the token given before is not good for the new holder
-	r.cfg.Clients[1].Name = "cert-two"
-	reload()
-	r.log.Reset()
-	if st := status(cert); st != 401 || !strings.Contains(r.log.String(), `"result":"credential_changed"`) {
-		t.Errorf("the token of the former holder: %d %s", st, r.log.String())
+	c.cfg.Clients[1].Name = "cert-two"
+	c.reload()
+	c.log.Reset()
+	if st := c.status(c.cert); st != 401 || !strings.Contains(c.log.String(), `"result":"credential_changed"`) {
+		t.Errorf("the token of the former holder: %d %s", st, c.log.String())
 	}
-	// a new public key for cert-client
+}
+
+func TestTokenDiesWithANewPublicKey(t *testing.T) {
+	c := newCredRig(t)
 	other, _ := rsa.GenerateKey(rand.Reader, 2048)
 	der, _ := x509.MarshalPKIXPublicKey(&other.PublicKey)
-	cert = assertToken()
-	if err := os.WriteFile(r.cfg.Clients[1].OAuth.PublicKeyFile, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o644); err != nil {
+	if err := os.WriteFile(c.cfg.Clients[1].OAuth.PublicKeyFile, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	reload()
-	if status(cert) != 401 {
+	c.reload()
+	if c.status(c.cert) != 401 {
 		t.Error("the token of the replaced key is still good")
 	}
 }
