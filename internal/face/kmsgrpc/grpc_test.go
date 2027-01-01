@@ -159,28 +159,51 @@ func (r *rig) rpc(method, bearer string, req *writer) (int, string, *reader) {
 
 const ring = "projects/hsmgate/locations/global/keyRings/main/cryptoKeys/"
 
-func TestEndToEnd(t *testing.T) {
-	r := newRig(t)
-	// the bearer: a token from the endpoint
+type tokenReply struct {
+	AccessToken string `json:"access_token"`
+	TokenType   string `json:"token_type"`
+	ExpiresIn   int    `json:"expires_in"`
+}
+
+// exchange trades a JWT of the client "app" for an access token at the token endpoint, and returns the status and the reply.
+func (r *rig) exchange() (int, tokenReply) {
+	r.t.Helper()
 	form := url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:jwt-bearer"}, "assertion": {r.jwt("app@example.test", r.rsaKey, time.Hour)}}
 	resp, err := r.client.PostForm(r.srv.URL+r.f.TokenPath, form)
 	if err != nil {
-		t.Fatal(err)
+		r.t.Fatal(err)
 	}
-	var tk struct {
-		AccessToken string `json:"access_token"`
-		TokenType   string `json:"token_type"`
-		ExpiresIn   int    `json:"expires_in"`
-	}
+	var tk tokenReply
 	if err := json.NewDecoder(resp.Body).Decode(&tk); err != nil {
-		t.Fatal(err)
+		r.t.Fatal(err)
 	}
 	_ = resp.Body.Close() // clean-up; the test is over with it
-	if resp.StatusCode != 200 || tk.TokenType != "Bearer" || tk.AccessToken == "" || tk.ExpiresIn < 590 || tk.ExpiresIn > 600 {
-		t.Fatalf("token: %d %+v", resp.StatusCode, tk)
+	return resp.StatusCode, tk
+}
+
+// accessToken is a token from the endpoint; the test fails when there is none.
+func (r *rig) accessToken() string {
+	r.t.Helper()
+	code, tk := r.exchange()
+	if code != 200 || tk.AccessToken == "" {
+		r.t.Fatalf("token: %d %+v", code, tk)
 	}
+	return tk.AccessToken
+}
+
+func TestTheTokenEndpointGivesABearer(t *testing.T) {
+	r := newRig(t)
+	code, tk := r.exchange()
+	if code != 200 || tk.TokenType != "Bearer" || tk.AccessToken == "" || tk.ExpiresIn < 590 || tk.ExpiresIn > 600 {
+		t.Fatalf("token: %d %+v", code, tk)
+	}
+}
+
+func TestEndToEnd(t *testing.T) {
+	r := newRig(t)
+	token := r.accessToken()
 	self := r.jwt("app@example.test", r.rsaKey, time.Hour) // the other way in: a bearer signed by the client itself
-	for _, bearer := range []string{tk.AccessToken, self} {
+	for _, bearer := range []string{token, self} {
 		// encrypt / decrypt
 		code, msg, rep := r.rpc("Encrypt", bearer, (&writer{}).str(1, ring+"seal").bytes(2, []byte("hello")).int64Value(7, crc32c([]byte("hello"))))
 		if code != 0 {
@@ -201,8 +224,17 @@ func TestEndToEnd(t *testing.T) {
 			t.Errorf("a wrong checksum: %d", code)
 		}
 	}
+	// the audit log has a line for each call and none holds a token
+	if strings.Contains(r.log.String(), token) || !strings.Contains(r.log.String(), `"op":"encrypt"`) {
+		t.Error("the audit log")
+	}
+}
+
+func TestEndToEndSign(t *testing.T) {
+	r := newRig(t)
+	token := r.accessToken()
 	// sign, and the public key checks the signature
-	code, _, rep := r.rpc("GetPublicKey", tk.AccessToken, (&writer{}).str(1, ring+"sig/cryptoKeyVersions/1"))
+	code, _, rep := r.rpc("GetPublicKey", token, (&writer{}).str(1, ring+"sig/cryptoKeyVersions/1"))
 	if code != 0 || rep.u64(2) != algECP256 {
 		t.Fatalf("public key: %d", code)
 	}
@@ -212,41 +244,53 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := sha256.Sum256([]byte("message"))
-	code, msg, rep := r.rpc("AsymmetricSign", tk.AccessToken, (&writer{}).str(1, ring+"sig/cryptoKeyVersions/1").msg(3, (&writer{}).bytes(1, digest[:])).int64Value(4, crc32c(digest[:])))
+	code, msg, rep := r.rpc("AsymmetricSign", token, (&writer{}).str(1, ring+"sig/cryptoKeyVersions/1").msg(3, (&writer{}).bytes(1, digest[:])).int64Value(4, crc32c(digest[:])))
 	if code != 0 {
 		t.Fatalf("sign: %d %s", code, msg)
 	}
 	if !ecdsa.VerifyASN1(pk.(*ecdsa.PublicKey), digest[:], rep.raw(1)) {
 		t.Error("the signature does not verify")
 	}
-	// mac
-	code, _, rep = r.rpc("MacSign", tk.AccessToken, (&writer{}).str(1, ring+"mac/cryptoKeyVersions/1").bytes(2, []byte("data")))
+}
+
+func TestEndToEndMac(t *testing.T) {
+	r := newRig(t)
+	token := r.accessToken()
+	code, _, rep := r.rpc("MacSign", token, (&writer{}).str(1, ring+"mac/cryptoKeyVersions/1").bytes(2, []byte("data")))
 	mac := rep.raw(2)
 	if code != 0 || len(mac) != 32 {
 		t.Fatalf("macsign: %d", code)
 	}
-	code, _, rep = r.rpc("MacVerify", tk.AccessToken, (&writer{}).str(1, ring+"mac").bytes(2, []byte("data")).bytes(4, mac))
+	code, _, rep = r.rpc("MacVerify", token, (&writer{}).str(1, ring+"mac").bytes(2, []byte("data")).bytes(4, mac))
 	if code != 0 || rep.u64(2) != 1 {
 		t.Fatalf("macverify: %d", code)
 	}
-	code, _, rep = r.rpc("MacVerify", tk.AccessToken, (&writer{}).str(1, ring+"mac").bytes(2, []byte("other")).bytes(4, mac))
+	code, _, rep = r.rpc("MacVerify", token, (&writer{}).str(1, ring+"mac").bytes(2, []byte("other")).bytes(4, mac))
 	if code != 0 || rep.u64(2) != 0 {
 		t.Fatalf("macverify of other data: %d", code)
 	}
-	// metadata
-	code, _, rep = r.rpc("ListCryptoKeys", tk.AccessToken, (&writer{}).str(1, "projects/hsmgate/locations/global/keyRings/main"))
+}
+
+func TestEndToEndMetadataAndRandom(t *testing.T) {
+	r := newRig(t)
+	token := r.accessToken()
+	code, _, rep := r.rpc("ListCryptoKeys", token, (&writer{}).str(1, "projects/hsmgate/locations/global/keyRings/main"))
 	if code != 0 || len(rep.bytes[1]) != 4 || rep.u64(3) != 4 {
 		t.Fatalf("list: %d %d", code, len(rep.bytes[1]))
 	}
-	code, _, rep = r.rpc("GetCryptoKey", tk.AccessToken, (&writer{}).str(1, ring+"seal"))
+	code, _, rep = r.rpc("GetCryptoKey", token, (&writer{}).str(1, ring+"seal"))
 	if code != 0 || rep.u64(3) != purposeEncrypt || !rep.has(2) {
 		t.Fatalf("get key: %d", code)
 	}
-	code, _, rep = r.rpc("GenerateRandomBytes", tk.AccessToken, (&writer{}).str(1, "projects/hsmgate/locations/global").u64(2, 16))
+	code, _, rep = r.rpc("GenerateRandomBytes", token, (&writer{}).str(1, "projects/hsmgate/locations/global").u64(2, 16))
 	if code != 0 || len(rep.raw(1)) != 16 {
 		t.Fatalf("random: %d", code)
 	}
-	// refusals
+}
+
+func TestEndToEndRefusals(t *testing.T) {
+	r := newRig(t)
+	token := r.accessToken()
 	for name, c := range map[string]struct {
 		method, bearer string
 		req            *writer
@@ -254,11 +298,11 @@ func TestEndToEnd(t *testing.T) {
 	}{
 		"no token":         {"Encrypt", "", (&writer{}).str(1, ring+"seal").bytes(2, []byte("x")), cUnauth},
 		"garbage token":    {"Encrypt", "hg.nonsense", (&writer{}).str(1, ring+"seal").bytes(2, []byte("x")), cUnauth},
-		"other face":       {"Encrypt", tk.AccessToken, (&writer{}).str(1, ring+"other").bytes(2, []byte("x")), cDenied},
-		"no such key":      {"Encrypt", tk.AccessToken, (&writer{}).str(1, ring+"nope").bytes(2, []byte("x")), cDenied},
-		"other ring":       {"Encrypt", tk.AccessToken, (&writer{}).str(1, "projects/p/locations/global/keyRings/main/cryptoKeys/seal").bytes(2, []byte("x")), cDenied},
-		"no right to sign": {"Encrypt", tk.AccessToken, (&writer{}).str(1, ring+"sig").bytes(2, []byte("x")), cInvalid},
-		"unsupported":      {"DestroyCryptoKeyVersion", tk.AccessToken, &writer{}, cUnimpl},
+		"other face":       {"Encrypt", token, (&writer{}).str(1, ring+"other").bytes(2, []byte("x")), cDenied},
+		"no such key":      {"Encrypt", token, (&writer{}).str(1, ring+"nope").bytes(2, []byte("x")), cDenied},
+		"other ring":       {"Encrypt", token, (&writer{}).str(1, "projects/p/locations/global/keyRings/main/cryptoKeys/seal").bytes(2, []byte("x")), cDenied},
+		"no right to sign": {"Encrypt", token, (&writer{}).str(1, ring+"sig").bytes(2, []byte("x")), cInvalid},
+		"unsupported":      {"DestroyCryptoKeyVersion", token, &writer{}, cUnimpl},
 	} {
 		if code, _, _ := r.rpc(c.method, c.bearer, c.req); code != c.want {
 			t.Errorf("%s: code %d, want %d", name, code, c.want)
@@ -271,10 +315,6 @@ func TestEndToEnd(t *testing.T) {
 	}
 	if code, _, _ := r.rpc("GenerateRandomBytes", r.jwt("app@example.test", r.rsaKey, -time.Hour), (&writer{}).str(1, "projects/hsmgate/locations/global").u64(2, 8)); code != cUnauth {
 		t.Errorf("an expired token: %d", code)
-	}
-	// the audit log has a line for each call and none holds a token
-	if strings.Contains(r.log.String(), tk.AccessToken) || !strings.Contains(r.log.String(), `"op":"encrypt"`) {
-		t.Error("the audit log")
 	}
 }
 
@@ -311,10 +351,9 @@ func TestCertlessMustBeAllowed(t *testing.T) {
 	}
 }
 
-func TestVersionsHandlesAndCertless(t *testing.T) {
+func TestVersionsAndTheirNames(t *testing.T) {
 	r := newRig(t)
-	code, bearer := 0, r.jwt("app@example.test", r.rsaKey, time.Hour)
-	_ = code
+	bearer := r.jwt("app@example.test", r.rsaKey, time.Hour)
 	st, _, rep := r.rpc("ListCryptoKeyVersions", bearer, (&writer{}).str(1, ring+"seal"))
 	if st != 0 || len(rep.bytes[1]) != 1 || rep.u64(3) != 1 {
 		t.Fatalf("versions: %d", st)
@@ -328,6 +367,11 @@ func TestVersionsHandlesAndCertless(t *testing.T) {
 			t.Errorf("%s was accepted", name)
 		}
 	}
+}
+
+func TestWrongRequestsAreRefused(t *testing.T) {
+	r := newRig(t)
+	bearer := r.jwt("app@example.test", r.rsaKey, time.Hour)
 	if st, _, _ := r.rpc("GetCryptoKey", bearer, (&writer{}).str(1, ring+"seal/cryptoKeyVersions/1")); st == 0 {
 		t.Error("a version name for a key")
 	}
@@ -340,6 +384,14 @@ func TestVersionsHandlesAndCertless(t *testing.T) {
 	if st, _, _ := r.rpc("GenerateRandomBytes", bearer, (&writer{}).str(1, "projects/x/locations/global").u64(2, 5)); st != cDenied {
 		t.Errorf("another project: %d", st)
 	}
+	// an h1 call, and a bearer on the wrong kind of request
+	if st, _, _ := r.rpc("Encrypt", "", (&writer{}).str(1, ring+"seal")); st != cUnauth {
+		t.Errorf("no bearer: %d", st)
+	}
+}
+
+func TestHandles(t *testing.T) {
+	r := newRig(t)
 	// Handles: a call of the service and the token endpoint, nothing else
 	mk := func(method, path, ct string) *http.Request {
 		q, _ := http.NewRequest(method, "https://x"+path, nil)
@@ -350,10 +402,11 @@ func TestVersionsHandlesAndCertless(t *testing.T) {
 		r.f.Handles(mk("GET", r.f.TokenPath, "")) || r.f.Handles(mk("POST", "/v1/transit/x", "application/json")) {
 		t.Error("Handles")
 	}
-	// an h1 call, and a bearer on the wrong kind of request
-	if st, _, _ := r.rpc("Encrypt", "", (&writer{}).str(1, ring+"seal")); st != cUnauth {
-		t.Errorf("no bearer: %d", st)
-	}
+}
+
+func TestAnAddressWithoutACertificateIsBlockedAfterRefusals(t *testing.T) {
+	r := newRig(t)
+	bearer := r.jwt("app@example.test", r.rsaKey, time.Hour)
 	// without a certificate: the credential is not marked no_cert, and a refused call is counted
 	r.f.NoCertificate = func(*http.Request) bool { return true }
 	r.f.Reload(r.cfg, nil, policy.New(r.cfg, nil), func(*http.Request) (string, bool) { return "", false }, mustCreds(t, r.cfg))
