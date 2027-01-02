@@ -26,9 +26,14 @@ func (l *lockedBuf) Write(p []byte) (int, error) {
 }
 func (l *lockedBuf) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
 
-// `hsmgate ping` with a certificate makes the whole handshake and leaves nothing in the log of the service (not even without the filter of the server), a certificate
-// of another CA is refused, and a plain TCP ping is the connect that the service used to log as "TLS handshake error ... EOF".
-func TestPing(t *testing.T) {
+// pingRig is a service made by `hsmgate dev`, the files of its client, and a function that runs `hsmgate ping` with flags (and returns the status).
+type pingRig struct {
+	addr, ca, cert, key string
+	logged              *lockedBuf
+	stderr              *bytes.Buffer
+}
+
+func newPingRig(t *testing.T) *pingRig {
 	dir := t.TempDir()
 	cfgPath, err := devSetup(dir, "127.0.0.1:0")
 	if err != nil {
@@ -42,30 +47,38 @@ func TestPing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var logged lockedBuf
-	s.HTTP.ErrorLog = log.New(&logged, "", 0) // no filter: what the service would write
+	r := &pingRig{logged: &lockedBuf{}, stderr: &bytes.Buffer{}}
+	s.HTTP.ErrorLog = log.New(r.logged, "", 0) // no filter: what the service would write
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	go func() { _ = s.Serve(l) }() // ends with the server
-	defer s.Close()
-	addr := l.Addr().String()
+	t.Cleanup(s.Close)
+	r.addr = l.Addr().String()
 	files := filepath.Join(dir, "clients")
-	ca, cert, key := filepath.Join(files, "ca.pem"), filepath.Join(files, "demo.pem"), filepath.Join(files, "demo.key")
-	var stderr bytes.Buffer
-	ping := func(args ...string) int { stderr.Reset(); return runPing(args, &stderr) }
+	r.ca, r.cert, r.key = filepath.Join(files, "ca.pem"), filepath.Join(files, "demo.pem"), filepath.Join(files, "demo.key")
+	return r
+}
 
-	if rc := ping("-addr", addr, "-cert", cert, "-key", key, "-ca", ca, "-name", "localhost"); rc != 0 {
-		t.Fatalf("a TLS ping failed (%d): %s", rc, stderr.String())
+func (r *pingRig) ping(args ...string) int { r.stderr.Reset(); return runPing(args, r.stderr) }
+
+// `hsmgate ping` with a certificate makes the whole handshake and leaves nothing in the log of the service (not even without the filter of the server).
+func TestPing(t *testing.T) {
+	r := newPingRig(t)
+	if rc := r.ping("-addr", r.addr, "-cert", r.cert, "-key", r.key, "-ca", r.ca, "-name", "localhost"); rc != 0 {
+		t.Fatalf("a TLS ping failed (%d): %s", rc, r.stderr.String())
 	}
 	time.Sleep(200 * time.Millisecond)
-	if got := logged.String(); got != "" {
+	if got := r.logged.String(); got != "" {
 		t.Errorf("a TLS ping wrote to the log of the service: %q", got)
 	}
+}
 
-	// the name of the service must be right
-	if rc := ping("-addr", addr, "-cert", cert, "-key", key, "-ca", ca, "-name", "not-the-service.example"); rc == 0 {
+// The name of the service must be right, and a certificate of another CA is refused.
+func TestPingRefusesAWrongNameAndAnotherCA(t *testing.T) {
+	r := newPingRig(t)
+	if rc := r.ping("-addr", r.addr, "-cert", r.cert, "-key", r.key, "-ca", r.ca, "-name", "not-the-service.example"); rc == 0 {
 		t.Error("a certificate for another name was accepted")
 	}
 	// a client certificate of another CA: the service refuses it, and the ping says so
@@ -79,28 +92,29 @@ func TestPing(t *testing.T) {
 	}
 	foreign("init", "-dir", filepath.Join(other, "ca"))
 	foreign("client", "-dir", filepath.Join(other, "ca"), "-out", other, "-cn", "x")
-	found := []string{filepath.Join(other, "x.pem")}
-	foreignKey := filepath.Join(other, "x.key")
-	if rc := ping("-addr", addr, "-cert", found[0], "-key", foreignKey, "-ca", ca, "-name", "localhost"); rc == 0 {
+	if rc := r.ping("-addr", r.addr, "-cert", filepath.Join(other, "x.pem"), "-key", filepath.Join(other, "x.key"), "-ca", r.ca, "-name", "localhost"); rc == 0 {
 		t.Error("a certificate of another CA was accepted")
 	}
+}
 
-	// -cert, -key, -ca go together
-	if rc := ping("-addr", addr, "-cert", cert); rc != 2 {
+// -cert, -key, -ca go together; a plain TCP ping is the connect that the service used to log as "TLS handshake error ... EOF"; nothing listens: status 1.
+func TestPlainPingAndItsFlags(t *testing.T) {
+	r := newPingRig(t)
+	if rc := r.ping("-addr", r.addr, "-cert", r.cert); rc != 2 {
 		t.Errorf("a half of the TLS flags: status %d", rc)
 	}
 	// the plain ping is a TCP connect
-	if rc := ping("-addr", addr); rc != 0 {
-		t.Fatalf("TCP ping: %d %s", rc, stderr.String())
+	if rc := r.ping("-addr", r.addr); rc != 0 {
+		t.Fatalf("TCP ping: %d %s", rc, r.stderr.String())
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for !strings.Contains(logged.String(), "EOF") && time.Now().Before(deadline) {
+	for !strings.Contains(r.logged.String(), "EOF") && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if !strings.Contains(logged.String(), "TLS handshake error") {
-		t.Logf("the bare connect was not logged here (it is what the filter hides): %q", logged.String())
+	if !strings.Contains(r.logged.String(), "TLS handshake error") {
+		t.Logf("the bare connect was not logged here (it is what the filter hides): %q", r.logged.String())
 	}
-	if rc := ping("-addr", "127.0.0.1:1", "-timeout", "500ms"); rc != 1 {
+	if rc := r.ping("-addr", "127.0.0.1:1", "-timeout", "500ms"); rc != 1 {
 		t.Errorf("nothing listens: status %d", rc)
 	}
 }
