@@ -81,12 +81,10 @@ func TestSIGTERMIsACleanStop(t *testing.T) {
 	}
 }
 
-// SIGHUP makes the service open the audit file again: after logrotate renamed it, the lines go to a new file at the path, not to the renamed one. The signal is a real one,
-// sent to a real process (the reload itself is refused in this plain mode, which does not matter: the file is reopened first).
-func TestSIGHUPReopensTheAuditFile(t *testing.T) {
-	dir := t.TempDir()
+// writeServiceConfig writes the configuration of a plain-mode service that logs its audit to logf, and the key file it needs; it returns the path of the configuration.
+func writeServiceConfig(t *testing.T, dir, logf string) string {
+	t.Helper()
 	cfg := filepath.Join(dir, "c.yaml")
-	logf := filepath.Join(dir, "a.log")
 	if err := os.WriteFile(filepath.Join(dir, "k"), []byte(strings.Repeat("11", 32)), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -96,13 +94,19 @@ func TestSIGHUPReopensTheAuditFile(t *testing.T) {
 		"clients: [{name: t, identity: {cn: t}, keys: {k: {ops: [encrypt]}}}]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return cfg
+}
+
+// startServe starts the test binary as `hsmgate serve` with the configuration and returns the process and the lines it writes to stderr. The service is killed at the end of the test.
+func startServe(t *testing.T, cfg string) (*exec.Cmd, <-chan string) {
+	t.Helper()
 	cmd := exec.Command(os.Args[0], "serve", "-config", cfg)
 	cmd.Env = append(os.Environ(), "HSMGATE_RUN_MAIN=1")
 	stderr, _ := cmd.StderrPipe()
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }() // the service is stopped; its end is not the result
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }) // the service is stopped; its end is not the result
 	lines := make(chan string, 50)
 	go func() {
 		sc := bufio.NewScanner(stderr)
@@ -111,18 +115,45 @@ func TestSIGHUPReopensTheAuditFile(t *testing.T) {
 		}
 		close(lines)
 	}()
-	var addr string
+	return cmd, lines
+}
+
+// listeningAddr waits for the line "listening on ADDR" and returns the address.
+func listeningAddr(t *testing.T, lines <-chan string) string {
+	t.Helper()
 	deadline := time.After(10 * time.Second)
-	for addr == "" {
+	for {
 		select {
 		case l := <-lines:
 			if i := strings.Index(l, "listening on "); i >= 0 {
-				addr = strings.TrimSpace(l[i+len("listening on "):])
+				return strings.TrimSpace(l[i+len("listening on "):])
 			}
 		case <-deadline:
 			t.Fatal("the service did not start")
 		}
 	}
+}
+
+// waitForFile waits until a file exists at the path.
+func waitForFile(t *testing.T, path string) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("no file at %s", path)
+		}
+	}
+}
+
+// SIGHUP makes the service open the audit file again: after logrotate renamed it, the lines go to a new file at the path, not to the renamed one. The signal is a real one,
+// sent to a real process (the reload itself is refused in this plain mode, which does not matter: the file is reopened first).
+func TestSIGHUPReopensTheAuditFile(t *testing.T) {
+	dir := t.TempDir()
+	logf := filepath.Join(dir, "a.log")
+	cmd, lines := startServe(t, writeServiceConfig(t, dir, logf))
+	addr := listeningAddr(t, lines)
 	call := func() {
 		t.Helper()
 		resp, err := http.Post("http://"+addr+"/v1/transit/encrypt/k", "application/json", strings.NewReader(`{"plaintext":"aGVsbG8="}`))
@@ -144,14 +175,7 @@ func TestSIGHUPReopensTheAuditFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = cmd.Process.Signal(syscall.SIGHUP) // clean-up; the test is over with it
-	for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if _, err := os.Stat(logf); err == nil { // the reopen creates the file at the path
-			break
-		}
-		if time.Now().After(end) {
-			t.Fatal("no new file at the path after SIGHUP")
-		}
-	}
+	waitForFile(t, logf)                   // the reopen creates the file at the path
 	call()
 	if count(logf) == 0 {
 		t.Error("the line after the signal did not go to the new file")
